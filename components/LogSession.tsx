@@ -23,7 +23,9 @@ import { useContextMenu } from './ContextMenu';
 import { useToast } from '../contexts/ToastContext';
 import { useHappyTool } from '../contexts/HappyToolContext';
 import TransactionDrawer from './LogViewer/TransactionDrawer';
-import { extractTransactionIds } from '../utils/transactionAnalysis';
+import { useLogSessionHighlights } from '../hooks/useLogSessionHighlights';
+import { useLogSessionDuration } from '../hooks/useLogSessionDuration';
+import { useLogSessionContextMenu } from '../hooks/useLogSessionContextMenu';
 
 import { RawContextViewer } from './LogViewer/RawContextViewer';
 import { executeQuickCommand } from './LogViewer/ConfigSections/QuickCommandSection';
@@ -291,217 +293,35 @@ const LogSession: React.FC<LogSessionProps> = ({
         isDualView ? undefined : (leftFileName || undefined)
     );
 
-    // === ARCHIVE SAVE (full file) === //
-    const MAX_ARCHIVE_LINES = 300_000; // ~30MB @ ~100 bytes/line
-    const isLeftArchiveEnabled = leftWorkerReady && leftFilteredCount > 0 && leftFilteredCount <= MAX_ARCHIVE_LINES && !tizenSocket;
-    const isRightArchiveEnabled = rightWorkerReady && rightFilteredCount > 0 && rightFilteredCount <= MAX_ARCHIVE_LINES;
-
-    const onArchiveSaveLeft = React.useCallback(async () => {
-        if (!leftWorkerReady || leftFilteredCount === 0) return;
-        try {
-            const lines = await requestLeftLines(0, leftFilteredCount);
-            const content = lines.map(l => l.content).join('\n');
-            openSaveDialog({
-                content,
-                sourceFile: leftFileName || undefined,
-                startLine: 1,
-                endLine: leftFilteredCount,
-            });
-        } catch (e) {
-            console.error('[LogSession] Failed to fetch lines for archive', e);
-        }
-    }, [leftWorkerReady, leftFilteredCount, requestLeftLines, leftFileName, openSaveDialog]);
-
-    const onArchiveSaveRight = React.useCallback(async () => {
-        if (!rightWorkerReady || rightFilteredCount === 0) return;
-        try {
-            const lines = await requestRightLines(0, rightFilteredCount);
-            const content = lines.map(l => l.content).join('\n');
-            openSaveDialog({
-                content,
-                sourceFile: rightFileName || undefined,
-                startLine: 1,
-                endLine: rightFilteredCount,
-            });
-        } catch (e) {
-            console.error('[LogSession] Failed to fetch lines for archive', e);
-        }
-    }, [rightWorkerReady, rightFilteredCount, requestRightLines, rightFileName, openSaveDialog]);
-
-    // === NEW CONTEXT MENU LOGIC === //
-    const handleUnifiedSave = async () => {
-        // 1. Check the browser's current text selection first (handles Alt+Drag)
-        const currentSel = window.getSelection();
-        const browserText = currentSel && !currentSel.isCollapsed ? currentSel.toString().trim() : null;
-
-        if (browserText || nativeSelection) {
-            const content = browserText || nativeSelection?.text || '';
-            const sourceFile = isDualView ? undefined : (leftFileName || undefined);
-
-            openSaveDialog({
-                content,
-                sourceFile,
-                // Keep as undefined since exact line numbers are hard to determine for text selection
-                startLine: undefined,
-                endLine: undefined,
-            });
-        } else {
-            // 2. Line-based selection (click/drag) save logic
-            const targetIsLeft = (selectedIndicesLeft && selectedIndicesLeft.size > 0);
-            const indices = targetIsLeft ? selectedIndicesLeft : selectedIndicesRight;
-            const requestFn = targetIsLeft ? requestLeftLines : requestRightLines;
-            const fName = targetIsLeft ? leftFileName : rightFileName;
-
-            if (!indices || indices.size === 0) return;
-
-            const sorted = Array.from(indices).sort((a, b) => a - b);
-            const min = sorted[0];
-            const max = sorted[sorted.length - 1];
-            const count = max - min + 1;
-
-            try {
-                const lines = await requestFn(min, count);
-                const content = lines
-                    .filter((_, idx) => indices.has(min + idx))
-                    .map(l => l.content)
-                    .join('\n');
-
-                if (content) {
-                    openSaveDialog({
-                        content,
-                        sourceFile: fName,
-                        startLine: min + 1,
-                        endLine: max + 1
-                    });
-                }
-            } catch (e) {
-                console.error('[LogSession] Failed to retrieve selected lines', e);
-            }
-        }
-    };
- 
-    const handleOpenInNewTab = async () => {
-        // Extract text selection or line selection
-        const currentSel = window.getSelection();
-        const browserText = currentSel && !currentSel.isCollapsed ? currentSel.toString().trim() : null;
- 
-        let content = '';
-        let title = 'Selection';
- 
-        if (browserText || nativeSelection) {
-            content = browserText || nativeSelection?.text || '';
-        } else {
-            const targetIsLeft = (selectedIndicesLeft && selectedIndicesLeft.size > 0);
-            const indices = targetIsLeft ? selectedIndicesLeft : selectedIndicesRight;
-            const requestFn = targetIsLeft ? requestLeftLines : requestRightLines;
- 
-            if (!indices || indices.size === 0) return;
- 
-            const sorted = Array.from(indices).sort((a, b) => a - b);
-            const min = sorted[0];
-            const max = sorted[sorted.length - 1];
-            const count = max - min + 1;
- 
-            try {
-                const lines = await requestFn(min, count);
-                content = lines
-                    .filter((_, idx) => indices.has(min + idx))
-                    .map(l => l.content)
-                    .join('\n');
-                title = `Lines ${min + 1}-${max + 1}`;
-            } catch (e) {
-                console.error('[LogSession] Failed to retrieve selected lines for new tab', e);
-                return;
-            }
-        }
- 
-        if (content && onAddTab) {
-            onAddTab(title, content);
-            addToast('Opened in new tab', 'success');
-        }
-    };
- 
-    const handleContextMenu = React.useCallback(async (e: React.MouseEvent) => {
-        if (e.altKey) {
-            e.preventDefault();
-            return;
-        }
-        // ✅ Prevent default immediately to ensure custom menu works correctly even with async logic
-        e.preventDefault();
- 
-        // Check the browser's real-time selection area.
-        const currentSelection = window.getSelection();
-        const hasTextSelection = currentSelection && !currentSelection.isCollapsed && currentSelection.toString().trim().length > 0;
- 
-        const hasNative = !!nativeSelection || hasTextSelection;
-        const hasLeftLine = selectedIndicesLeft && selectedIndicesLeft.size > 0;
-        const hasRightLine = isDualView && selectedIndicesRight && selectedIndicesRight.size > 0;
- 
-        const menuItems = [];
- 
-        // Determine which pane we are clicking on (best effort)
-        const targetPane: 'left' | 'right' = (e.currentTarget as HTMLElement).closest('[data-pane-id="right"]') ? 'right' : 'left';
- 
-        const hasSelectionInTarget = targetPane === 'left' ? hasLeftLine : hasRightLine;
- 
-        if (hasNative || hasLeftLine || hasRightLine) {
-            menuItems.push({
-                label: 'Save Selection to Archive',
-                icon: <Lucide.Archive size={16} />,
-                action: handleUnifiedSave
-            });
- 
-            menuItems.push({
-                label: 'Open in New Tab',
-                icon: <Lucide.ExternalLink size={16} />,
-                action: handleOpenInNewTab
-            });
-        }
-
-        // --- Transaction Analysis Entry Point ---
-        try {
-            const indices = targetPane === 'left' ? selectedIndicesLeft : selectedIndicesRight;
-            console.log(`[ContextMenu] Checking selection for ${targetPane}:`, {
-                indicesCount: indices?.size || 0,
-                indices: Array.from(indices || [])
-            });
-
-            if (indices && indices.size >= 1) {
-                const activeIdx = targetPane === 'left' ? activeLineIndexLeft : activeLineIndexRight;
-                const lineIdx = indices.has(activeIdx) ? activeIdx : Array.from(indices)[0];
-                const requestFn = targetPane === 'left' ? requestLeftLines : requestRightLines;
-
-                const lines = await requestFn(lineIdx, 1);
-                console.log(`[ContextMenu] Requested line content for idx ${lineIdx}:`, lines?.[0]?.content);
-
-                if (lines && lines.length > 0) {
-                    const content = lines[0].content;
-                    const extractedIds = extractTransactionIds(content);
-                    console.log(`[ContextMenu] IDs extracted from line:`, extractedIds);
-
-                    if (extractedIds.length > 0) {
-                        menuItems.push({ type: 'separator' });
-                        extractedIds.forEach(id => {
-                            const label = id.type === 'tag' ? `Analyze TAG: ${id.value}` : 
-                                         id.type === 'pid' ? `Analyze PID: ${id.value}` :
-                                         `Analyze TID: ${id.value}`;
-                            menuItems.push({
-                                label,
-                                icon: <Lucide.Activity size={16} />,
-                                action: () => analyzeTransactionAction(id, targetPane)
-                            });
-                        });
-                    }
-                }
-            }
-        } catch (err) {
-            console.error('[LogSession] Context menu analysis check failed', err);
-        }
-
-        if (menuItems.length > 0) {
-            showContextMenu(e, menuItems);
-        }
-    }, [nativeSelection, selectedIndicesLeft, selectedIndicesRight, activeLineIndexLeft, activeLineIndexRight, isDualView, showContextMenu, requestLeftLines, requestRightLines, analyzeTransactionAction]);
+    // === ARCHIVE SAVE & CONTEXT MENU (Extracted Hook) === //
+    const {
+        isLeftArchiveEnabled,
+        isRightArchiveEnabled,
+        onArchiveSaveLeft,
+        onArchiveSaveRight,
+        handleContextMenu,
+    } = useLogSessionContextMenu({
+        leftWorkerReady,
+        rightWorkerReady,
+        leftFilteredCount,
+        rightFilteredCount,
+        tizenSocket,
+        leftFileName,
+        rightFileName,
+        isDualView,
+        nativeSelection,
+        selectedIndicesLeft,
+        selectedIndicesRight,
+        activeLineIndexLeft,
+        activeLineIndexRight,
+        requestLeftLines,
+        requestRightLines,
+        openSaveDialog,
+        onAddTab,
+        addToast,
+        showContextMenu,
+        analyzeTransactionAction,
+    });
 
     // --- Line Selection Logic (Fallback for when native selection is blocked) ---
     const mousePosRef = React.useRef({ x: 0, y: 0 });
@@ -517,61 +337,14 @@ const LogSession: React.FC<LogSessionProps> = ({
     }, []);
 
 
-    // --- Log Time Difference Calculation ---
-    const [leftSelectionDuration, setLeftSelectionDuration] = React.useState<string | null>(null);
-    const [rightSelectionDuration, setRightSelectionDuration] = React.useState<string | null>(null);
-
-    // Calculate Duration when selection changes
-    React.useEffect(() => {
-        const calculateDuration = async () => {
-            // Helper to calculation duration for a specific pane
-            const calc = async (indices: Set<number>, requestFn: (start: number, count: number) => Promise<any[]>) => {
-                if (!indices || indices.size < 2) return null;
-
-                const sorted = Array.from(indices).sort((a, b) => a - b);
-                const firstIdx = sorted[0];
-                const lastIdx = sorted[sorted.length - 1];
-
-                try {
-                    const [firstLine, lastLine] = await Promise.all([
-                        requestFn(firstIdx, 1),
-                        requestFn(lastIdx, 1)
-                    ]);
-
-                    if (firstLine && firstLine.length > 0 && lastLine && lastLine.length > 0) {
-                        const { extractTimestamp, formatDuration } = await import('../utils/logTime');
-                        const startTime = extractTimestamp(firstLine[0].content);
-                        const endTime = extractTimestamp(lastLine[0].content);
-
-                        if (startTime !== null && endTime !== null) {
-                            const diff = Math.abs(endTime - startTime);
-                            return formatDuration(diff);
-                        }
-                    }
-                } catch (e) {
-                    console.warn('Failed to calculate time difference', e);
-                }
-                return null;
-            };
-
-            // Left Pane
-            if (selectedIndicesLeft && selectedIndicesLeft.size > 1) {
-                setLeftSelectionDuration(await calc(selectedIndicesLeft, requestLeftLines));
-            } else {
-                setLeftSelectionDuration(null);
-            }
-
-            // Right Pane
-            if (isDualView && selectedIndicesRight && selectedIndicesRight.size > 1) {
-                setRightSelectionDuration(await calc(selectedIndicesRight, requestRightLines));
-            } else {
-                setRightSelectionDuration(null);
-            }
-        };
-
-        const timer = setTimeout(calculateDuration, 200); // Debounce
-        return () => clearTimeout(timer);
-    }, [selectedIndicesLeft, selectedIndicesRight, isDualView, requestLeftLines, requestRightLines]);
+    // --- Log Time Difference Calculation (Extracted Hook) ---
+    const { leftSelectionDuration, rightSelectionDuration } = useLogSessionDuration({
+        selectedIndicesLeft,
+        selectedIndicesRight,
+        isDualView,
+        requestLeftLines,
+        requestRightLines,
+    });
 
     // Native Selection Logic reused (no lineSelection state needed anymore)
     const activeSelection = nativeSelection; // Keep simple reference if needed, or remove usage
@@ -685,109 +458,8 @@ const LogSession: React.FC<LogSessionProps> = ({
     const onHighlightJumpLeft = React.useCallback((idx: number) => jumpToHighlight(idx, 'left'), [jumpToHighlight]);
     const onShowBookmarksLeft = React.useCallback(() => setLeftBookmarksOpen(true), []);
 
-    // Helper to generate consistent colors from strings
-    const stringToColor = (str: string): string => {
-        // 1. Better Hashing (Shift-Add-Xor hash)
-        let hash = 0;
-        for (let i = 0; i < str.length; i++) {
-            hash = str.charCodeAt(i) + ((hash << 5) - hash);
-            hash = hash & hash; // Convert to 32bit integer
-        }
-
-        // 2. Use Golden Ratio to spread Hue more evenly
-        // 0.618033988749895 is the conjugate of the golden ratio
-        const goldenRatioConjugate = 0.618033988749895;
-        let h = (Math.abs(hash) * goldenRatioConjugate * 360) % 360;
-
-        // 3. Dynamic Saturation and Lightness for variety
-        // Use hash to slightly vary Saturation (65-95%) and Lightness (45-65%)
-        const s = 65 + (Math.abs(hash >> 8) % 30);
-        const l = 45 + (Math.abs(hash >> 16) % 20);
-
-        // HSL to RGB conversion
-        const c = (1 - Math.abs(2 * l / 100 - 1)) * (s / 100);
-        const x = c * (1 - Math.abs((h / 60) % 2 - 1));
-        const m = l / 100 - c / 2;
-        let r_ = 0, g_ = 0, b_ = 0;
-
-        if (0 <= h && h < 60) { r_ = c; g_ = x; b_ = 0; }
-        else if (60 <= h && h < 120) { r_ = x; g_ = c; b_ = 0; }
-        else if (120 <= h && h < 180) { r_ = 0; g_ = c; b_ = x; }
-        else if (180 <= h && h < 240) { r_ = 0; g_ = x; b_ = c; }
-        else if (240 <= h && h < 300) { r_ = x; g_ = 0; b_ = c; }
-        else if (300 <= h && h < 360) { r_ = c; g_ = 0; b_ = x; }
-
-        const r = Math.round((r_ + m) * 255).toString(16).padStart(2, '0');
-        const g = Math.round((g_ + m) * 255).toString(16).padStart(2, '0');
-        const b = Math.round((b_ + m) * 255).toString(16).padStart(2, '0');
-
-        return `#${r}${g}${b}`;
-    };
-
-    // Prepare Effective Highlights (Explicit + Auto-generated Highlighting for Happy Combos)
-    // Prepare Effective Highlights (Explicit + Auto-generated Highlighting for Happy Combos)
-    const effectiveHighlights = React.useMemo(() => {
-        const baseHighlights = [...(appliedConfig?.highlights || [])];
-
-
-
-        // Determine case sensitivity for deduplication
-        // Hyungnim, if either is enabled, perform case-sensitive checks during deduplication.
-        const isCaseSensitive = !!appliedConfig?.happyCombosCaseSensitive || !!appliedConfig?.colorHighlightsCaseSensitive;
-
-        // Only classify highlights with ACTUAL color as "existing/colliding"
-        // Deduplicate based on case sensitivity setting
-        const validExistingKeywords = new Set(
-            baseHighlights
-                .filter(h => h.color && h.color.trim().length > 0)
-                .map(h => isCaseSensitive ? h.keyword : h.keyword.toLowerCase())
-        );
-
-        const autoHighlights: any[] = [];
-        const termsToHighlight = new Set<string>();
-
-        // Collect terms from Happy Groups (Current Config)
-        if (appliedConfig?.happyGroups) {
-            appliedConfig.happyGroups.forEach(group => {
-                if (group.enabled !== false) {
-                    group.tags.forEach(tag => {
-                        if (tag && tag.trim()) termsToHighlight.add(tag.trim());
-                    });
-                }
-            });
-        }
-
-
-
-        // Legacy Support (Current Config)
-        if (appliedConfig?.includeGroups) {
-            appliedConfig.includeGroups.forEach(group => {
-                group.forEach(tag => {
-                    if (tag && tag.trim()) termsToHighlight.add(tag.trim());
-                });
-            });
-        }
-
-
-
-        termsToHighlight.forEach(term => {
-            const checkTerm = isCaseSensitive ? term : term.toLowerCase();
-            // Only add auto-highlight if NO manual highlight exists for this term
-            if (!validExistingKeywords.has(checkTerm)) {
-                const color = stringToColor(term);
-                autoHighlights.push({
-                    id: `auto-${term}`,
-                    keyword: term,
-                    color: color,
-                    lineEffect: false,
-                    enabled: true // EXPLICITLY ENABLE
-                });
-            }
-        });
-
-        // Precedence: Manual Updates > Auto Generated
-        return [...baseHighlights, ...autoHighlights];
-    }, [appliedConfig, rules]);
+    // Prepare Effective Highlights (Extracted Hook)
+    const effectiveHighlights = useLogSessionHighlights(appliedConfig, rules);
 
     // Memoized handlers for Right Pane
     const onLineClickRight = React.useCallback((index: number, isShift?: boolean, isCtrl?: boolean) => handleLineClick('right', index, !!isShift, !!isCtrl), [handleLineClick]);

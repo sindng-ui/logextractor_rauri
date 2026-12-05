@@ -243,6 +243,21 @@ export const HappyComboSection = React.memo<HappyComboSectionProps>(({
         // Selector helper for unique tab-based access
         const getAddTagInput = (rIdx: number, iIdx: number) => document.querySelector(`input[data-add-tag="hc-${tabId}-${rIdx}-${iIdx}"]`) as HTMLInputElement;
 
+        const focusPrevBranchOrRoot = () => {
+            if (itemIdx > 0) {
+                const prevBranch = groupedRoots[rootIdx].items[itemIdx - 1];
+                const prevBranchTags = prevBranch.group.slice(1);
+                if (prevBranchTags.length > 0) {
+                    setEditingTarget({ groupIdx: prevBranch.originalIdx, termIdx: prevBranchTags.length, isActive: prevBranch.active });
+                } else {
+                    getAddTagInput(rootIdx, itemIdx - 1)?.focus();
+                }
+            } else {
+                // Jump to Root
+                setEditingTarget({ groupIdx: -1, termIdx: -1, isActive: true, value: root } as any);
+            }
+        };
+
         if (key === 'Down') {
             if (itemIdx < itemsLength - 1) {
                 const nextBranch = groupedRoots[rootIdx].items[itemIdx + 1];
@@ -274,22 +289,19 @@ export const HappyComboSection = React.memo<HappyComboSectionProps>(({
             if (tIdx > 1) {
                 setEditingTarget({ groupIdx: itemOriginalIdx!, termIdx: tIdx - 1, isActive: itemActive! });
             } else if (tIdx === 1) {
-                // Jump to Root
-                setEditingTarget({ groupIdx: -1, termIdx: -1, isActive: true, value: root } as any);
+                focusPrevBranchOrRoot();
             } else if (tIdx === 0) { // Coming from + tag
                 if (branchTagsLength > 0) {
                     setEditingTarget({ groupIdx: itemOriginalIdx!, termIdx: branchTagsLength, isActive: itemActive! });
                 } else {
-                    // Jump to Root
-                    setEditingTarget({ groupIdx: -1, termIdx: -1, isActive: true, value: root } as any);
+                    focusPrevBranchOrRoot();
                 }
             }
         } else if (key === 'PreviousInput') {
             if (tIdx > 1) {
                 setEditingTarget({ groupIdx: itemOriginalIdx!, termIdx: tIdx - 1, isActive: itemActive! });
             } else {
-                // Jump to Root
-                setEditingTarget({ groupIdx: -1, termIdx: -1, isActive: true, value: root } as any);
+                focusPrevBranchOrRoot();
             }
         } else if (key === 'Right' || key === 'NextInput') {
             if (tIdx < branchTagsLength) {

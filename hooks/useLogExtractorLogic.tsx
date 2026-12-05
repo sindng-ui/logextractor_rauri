@@ -17,6 +17,9 @@ import { useLogSelection } from './useLogSelection';
 import { useLogWorkerEvents } from './useLogWorkerEvents';
 import { workerRegistry } from './LogWorkerRegistry';
 import { clearBrowserFilePersistence } from '../utils/browserFilePersistence';
+import { getGroupedRoots } from '../utils/logRuleGrouping';
+import { useLogPanelResize } from './useLogPanelResize';
+import { useLogLineDoubleClick } from './useLogLineDoubleClick';
 // import LogProcessorWorker from '../workers/LogProcessor.worker.ts?worker'; // Registry에서 관리
 
 
@@ -1005,49 +1008,8 @@ export const useLogExtractorLogic = ({
         }
     }, [currentConfig, updateCurrentRule]);
 
-    const getGroupedRoots = useCallback((config: LogRule | undefined) => {
-        if (!config) return [];
-        const groups = new Map<string, { group: string[], active: boolean, originalIdx: number, id?: string, alias?: string }[]>();
-
-        if (config.happyGroups) {
-            config.happyGroups.forEach((hGroup, idx) => {
-                const root = (hGroup.tags[0] || '').trim();
-                if (!root) return;
-                if (!groups.has(root)) groups.set(root, []);
-                groups.get(root)!.push({
-                    group: hGroup.tags,
-                    active: hGroup.enabled,
-                    originalIdx: idx,
-                    id: hGroup.id,
-                    alias: hGroup.alias
-                });
-            });
-        } else {
-            // Legacy Fallback
-            config.includeGroups.forEach((group, idx) => {
-                const root = (group[0] || '').trim();
-                if (!root) return;
-                if (!groups.has(root)) groups.set(root, []);
-                groups.get(root)!.push({ group, active: true, originalIdx: idx });
-            });
-            if (config.disabledGroups) {
-                config.disabledGroups.forEach((group, idx) => {
-                    const root = (group[0] || '').trim();
-                    if (!root) return;
-                    if (!groups.has(root)) groups.set(root, []);
-                    groups.get(root)!.push({ group, active: false, originalIdx: idx });
-                });
-            }
-        }
-
-        return Array.from(groups.entries()).map(([root, items]) => {
-            const isRootEnabled = items.some(i => i.active);
-            return { root, isRootEnabled, items };
-        });
-    }, []);
-
-    const groupedRoots = useMemo(() => getGroupedRoots(currentConfig), [currentConfig, getGroupedRoots]);
-    const appliedGroupedRoots = useMemo(() => getGroupedRoots(appliedConfig), [appliedConfig, getGroupedRoots]);
+    const groupedRoots = useMemo(() => getGroupedRoots(currentConfig), [currentConfig]);
+    const appliedGroupedRoots = useMemo(() => getGroupedRoots(appliedConfig), [appliedConfig]);
 
     const [collapsedRoots, setCollapsedRoots] = useState<Set<string>>(new Set());
 
@@ -1066,87 +1028,25 @@ export const useLogExtractorLogic = ({
             setStoredValue('collapsedRoots', JSON.stringify(Array.from(collapsedRoots)));
     }, [collapsedRoots]);
 
-    const handleLineDoubleClickAction = useCallback(async (index: number, paneId: 'left' | 'right' = 'left') => {
-        console.log(`[Double Click Debug] Clicked Index (Filtered Global): ${index}`);
+    const handleLineDoubleClickAction = useLogLineDoubleClick({
+        requestLeftLines,
+        requestRightLines,
+        leftSegmentIndex,
+        rightSegmentIndex,
+        maxSegmentSize: MAX_SEGMENT_SIZE,
+        setRawViewHighlightRange,
+        setRawContextTargetLine,
+        setRawContextSourcePane,
+        setRawContextOpen,
+        showToast,
+    });
 
-        const requestLines = paneId === 'left' ? requestLeftLines : requestRightLines;
-        const currentSegmentIndex = paneId === 'left' ? leftSegmentIndex : rightSegmentIndex;
-
-        // Index is Global. requestLines expects Relative Index (because it adds offset itself).
-        // Apply segment adjustment for both panes.
-        const relativeIndex = index % MAX_SEGMENT_SIZE;
-        console.log(`[Double Click Debug] Relative Index: ${relativeIndex}, Current Segment: ${currentSegmentIndex}`);
-
-        try {
-            const lines = await requestLines(relativeIndex, 1);
-            if (lines && lines.length > 0) {
-                console.log(`[Double Click Debug] Worker Returned Original Line Num: ${lines[0].lineNum}`);
-                setRawViewHighlightRange(null); // Clear range when viewing single line
-                setRawContextTargetLine({ ...lines[0], formattedLineIndex: index + 1 } as any);
-                setRawContextSourcePane(paneId);
-                setRawContextOpen(true);
-            } else {
-                console.warn(`[Double Click Debug] Worker returned NO lines for index ${relativeIndex}`);
-                // Retry once with a small delay in case of race condition in stream mode
-                setTimeout(async () => {
-                    try {
-                        const retryLines = await requestLines(relativeIndex, 1);
-                        if (retryLines && retryLines.length > 0) {
-                            setRawContextTargetLine({ ...retryLines[0], formattedLineIndex: index + 1 } as any);
-                            setRawContextSourcePane(paneId);
-                            setRawContextOpen(true);
-                        } else {
-                            showToast('Failed to load raw line details (empty response)', 'error');
-                        }
-                    } catch (retryErr) {
-                        console.error('Retry failed', retryErr);
-                    }
-                }, 100);
-            }
-        } catch (error) {
-            console.error('[Double Click] Error requesting lines:', error);
-            showToast('Failed to open raw view', 'error');
-        }
-    }, [requestLeftLines, requestRightLines, leftSegmentIndex, rightSegmentIndex]);
-
-    const handleRawContextResizeStart = useCallback((e: React.MouseEvent) => {
-        e.preventDefault();
-        const startY = e.clientY;
-        const startHeight = rawContextHeight;
-        const windowHeight = window.innerHeight - 64;
-        const handleMouseMove = (moveEvent: MouseEvent) => {
-            const deltaY = moveEvent.clientY - startY;
-            const deltaPercent = (deltaY / windowHeight) * 100;
-            const newHeight = Math.min(Math.max(startHeight + deltaPercent, 20), 80);
-            setRawContextHeight(newHeight);
-        };
-        const handleMouseUp = () => {
-            setStoredValue('rawContextHeight', rawContextHeight.toString());
-            document.removeEventListener('mousemove', handleMouseMove);
-            document.removeEventListener('mouseup', handleMouseUp);
-        };
-        document.addEventListener('mousemove', handleMouseMove);
-        document.addEventListener('mouseup', handleMouseUp);
-    }, [rawContextHeight]);
-
-    const handleConfigResizeStart = useCallback((e: React.MouseEvent) => {
-        e.preventDefault();
-        const startX = e.clientX;
-        const startWidth = configPanelWidth;
-        const handleMouseMove = (moveEvent: MouseEvent) => {
-            const deltaX = moveEvent.clientX - startX;
-            // 🐧🎯 형님! 최대 너비를 1200px로 확 키웠습니다. 화면이 작으면 화면 너비에 맞게 조절됩니다.
-            const maxAllowedWidth = Math.min(window.innerWidth - 100, 1200);
-            const newWidth = Math.max(312, Math.min(maxAllowedWidth, startWidth + deltaX));
-            setConfigPanelWidth(newWidth);
-        };
-        const handleMouseUp = () => {
-            document.removeEventListener('mousemove', handleMouseMove);
-            document.removeEventListener('mouseup', handleMouseUp);
-        };
-        document.addEventListener('mousemove', handleMouseMove);
-        document.addEventListener('mouseup', handleMouseUp);
-    }, [configPanelWidth, setConfigPanelWidth]);
+    const { handleRawContextResizeStart, handleConfigResizeStart } = useLogPanelResize({
+        rawContextHeight,
+        setRawContextHeight,
+        configPanelWidth,
+        setConfigPanelWidth,
+    });
 
 
     // === Phase 1: Keyboard Shortcuts (Extracted) ===

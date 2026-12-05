@@ -93,8 +93,11 @@
 - **ID**: `logic-log-extractor-core`
 - **Keywords**: [`필터링`, `인덱싱`, `바이너리 저장소`, `SharedArrayBuffer`, `filtering`, `indexing`, `applyFilter`, `logBuffer`, `WASM`]
 - **Location**:
-  - `Main Logic`: [useLogExtractorLogic.ts](./hooks/useLogExtractorLogic.ts)
+  - `Main Logic`: [useLogExtractorLogic.tsx](./hooks/useLogExtractorLogic.tsx) (보조 모듈: [logRuleGrouping.ts](./utils/logRuleGrouping.ts), [useLogPanelResize.ts](./hooks/useLogPanelResize.ts), [useLogLineDoubleClick.ts](./hooks/useLogLineDoubleClick.ts)) [REFACTORED]
   - `Worker`: [LogProcessor.worker.ts](./workers/LogProcessor.worker.ts) (중앙 제어)
+  - `Global Search`: [workerGlobalSearch.ts](./workers/workerGlobalSearch.ts) (읽기 전용 `SEARCH_GLOBAL_MISSION` 핸들러) [NEW]
+  - `Analysis Handlers`: [workerAnalysisHandlers.ts](./workers/workerAnalysisHandlers.ts) (배럴 → [workerAnalysisTypes.ts](./workers/analysis/workerAnalysisTypes.ts), [workerPerfHandlers.ts](./workers/analysis/workerPerfHandlers.ts), [workerSpamTxHandlers.ts](./workers/analysis/workerSpamTxHandlers.ts), [workerSplitMetadataHandlers.ts](./workers/analysis/workerSplitMetadataHandlers.ts)) [REFACTORED]
+  - `Split Analysis Utils`: [SplitAnalysisUtils.ts](./workers/SplitAnalysisUtils.ts) (배럴 → [types.ts](./workers/splitAnalysis/types.ts), [metadataUtils.ts](./workers/splitAnalysis/metadataUtils.ts), [aliasUtils.ts](./workers/splitAnalysis/aliasUtils.ts), [sequenceAligner.ts](./workers/splitAnalysis/sequenceAligner.ts)) [REFACTORED]
   - `Filter Executor`: [workerFilterExecutor.ts](./workers/workerFilterExecutor.ts) (서브워커 풀 관리, `CHUNK_ACK` 워치독 및 메인 워커 `File`/Blob 바이트 폴백 실행기) [UPDATED]
   - `Incremental Executor`: [workerIncrementalFilter.ts](./workers/workerIncrementalFilter.ts) (증분 후보군 희소 바이트 윈도우 병렬 읽기 및 스트림 후보 라인 재필터링 실행기) [NEW]
   - `Filter Sub`: [LogFilterSub.worker.ts](./workers/LogFilterSub.worker.ts) (`blob.arrayBuffer()` + BMH UTF-8 바이트 스캔 기반 병렬 필터링 및 `SUBWORKER_READY`/`CHUNK_ACK` 핸드셰이크) [UPDATED]
@@ -148,7 +151,7 @@
 - **ID**: `ui-log-viewer-hierarchy`
 - **Keywords**: [`로그 뷰어`, `렌더러`, virtual scroll`, virtual virtual`, `Pane`, `HyperLogRenderer`, `Raw Context`]
 - **Location**:
-  - `Container`: [LogSession.tsx](./components/LogSession.tsx)
+  - `Container`: [LogSession.tsx](./components/LogSession.tsx) (추출 훅: [useLogSessionHighlights.ts](./hooks/useLogSessionHighlights.ts), [useLogSessionDuration.ts](./hooks/useLogSessionDuration.ts), [useLogSessionContextMenu.tsx](./hooks/useLogSessionContextMenu.tsx)) [REFACTORED]
   - `Pane`: [LogViewerPane.tsx](./components/LogViewer/LogViewerPane.tsx)
   - `Renderer`: [HyperLogRenderer.tsx](./components/LogViewer/HyperLogRenderer.tsx)
   - `RawContextViewer`: 로그 라인 더블 클릭 시 원본 로그 문맥 오버레이. [NEW]
@@ -191,6 +194,7 @@
   - **Global Config Tab Sync**: Configuration 패널의 Settings/Commands 탭 상태를 전역 컨텍스트로 관리하여, 여러 로그 탭을 오갈 때도 선택 상태가 초기화되지 않고 완벽하게 동기화됨. [NEW][HOT]
   - **탭 전환 단축키 (Ctrl + Shift + Z)**: 설정(Settings) 탭과 커맨드(Commands) 탭 간의 빠른 전환을 위한 단축키로, 한글 IME 입력기 상태(`ㅋ`)에서도 키 감지 누락이 전혀 없도록 물리적 키 코드(`e.code === 'KeyZ'`) 기반으로 완벽한 예외 처리가 장착됨. 특히 멀티 탭 환경에서 백그라운드 탭 리스너들과 단축키 토글 상태가 충돌(토글 취소 현상)하지 않도록 현재 활성화된 Active 탭에서만 이벤트가 동작하도록 차단하는 `isActive` 예외 처리가 적용되어 100% 안전함. [HOT][FIX]
   - **풀 세트 콤보 드래프트 생성 (NewRoot 제거 & 추가 시 무검색)**: `ADD COMBO` / `Create New Combo Group` 클릭 시 `NewRoot` 자동 검색 없이 [DraftComboCard.tsx](./components/LogViewer/ConfigSections/DraftComboCard.tsx) 를 통해 기존과 동일한 콤보 기본 세트(루트 입력, `+` 브랜치 추가, `+ tag`, `Add Branch` 트리 전체 UI)가 즉시 표시됨. 드래프트 상태에서 루트·멀티 브랜치/태그를 모두 구성할 때까지 검색이 시작되지 않으며, 루트 `Enter` 시 즉시 확정(`tryCommit(0)`)과 동시에 다음 줄 첫 번째 `+ tag`(`hc-${tabId}-${targetRootIdx}-0`)로 포커스가 자동 이동(`pendingNewRootBranchRef`)되어 연쇄 키워드 추가가 가능함. [UPDATED][HOT]
+  - **브랜치 간 Backspace/Left 연쇄 포커스 이동**: [HappyComboSection.tsx](./components/LogViewer/ConfigSections/HappyComboSection.tsx)의 `handleNavigate`에서 브랜치2 이상의 첫 번째 태그(`tIdx === 1`) 또는 빈 `+ tag`에서 `Backspace`/`Left`/`Shift+Tab` 입력 시 무조건 루트 태그로 점프하지 않고, 직전 브랜치(`itemIdx - 1`)의 마지막 태그(태그가 없으면 해당 브랜치의 `+ tag`)로 포커스를 이동시켜 연쇄 삭제/편집이 가능하도록 개선함. [UPDATED]
 
 ### [[NetTraffic Analyzer]] 🐧⚡ [CORE]
 - **ID**: `NET_TRAFFIC_ANALYZER`
