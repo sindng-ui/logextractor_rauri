@@ -56,6 +56,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -92,6 +94,13 @@ jobs:
       - name: Build Frontend
         run: npm run build
 
+      - name: Generate Release Notes
+        id: release_notes
+        env:
+          RELEASE_VERSION: ${{ needs.check-version.outputs.version }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: node .github/scripts/generate-release-notes.mjs
+
       - name: Build Tauri Desktop (.exe / .msi)
         uses: tauri-apps/tauri-action@v0
         env:
@@ -99,10 +108,6 @@ jobs:
         with:
           tagName: v${{ needs.check-version.outputs.version }}
           releaseName: 'HappyTool v${{ needs.check-version.outputs.version }}'
-          releaseBody: |
-            ## 🎉 HappyTool Tauri Edition v${{ needs.check-version.outputs.version }}
-            - Automated Build by GitHub Actions
-            - High-Performance Log Analyzer (Tauri 2.0)
-            - Release Assets below include the Windows Standalone Installer (.msi / .exe).
+          releaseBody: ${{ steps.release_notes.outputs.body }}
           releaseDraft: false
           prerelease: false
