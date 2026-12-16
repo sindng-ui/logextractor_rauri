@@ -292,6 +292,7 @@ const rpcCall = (method: string, args: any): Promise<any> => {
 
 // --- Handler: File Indexing ---
 const buildFileIndex = async (file: File) => {
+    clearLiveNotifyTimer();
     evictPreviousLocalPathIfNeeded(null);
     isStreamMode = false;
     isLocalFileMode = false;
@@ -376,6 +377,7 @@ const buildFileIndex = async (file: File) => {
 
 // --- Handler: Local File Indexing (Native Rust SWAR or RPC 2GB+ OOM Free) ---
 const buildLocalFileIndex = async (path: string, size: number, useNativeEngine = false) => {
+    clearLiveNotifyTimer();
     evictPreviousLocalPathIfNeeded(path);
     isStreamMode = false;
     isLiveStream = false;
@@ -469,7 +471,8 @@ const buildLocalFileIndex = async (path: string, size: number, useNativeEngine =
 };
 
 // --- Handler: Stream Init ---
-const initStream = (payload?: { isLive?: boolean }) => {
+const initStream = (payload?: { isLive?: boolean; isClear?: boolean }) => {
+    clearLiveNotifyTimer();
     evictPreviousLocalPathIfNeeded(null);
     isStreamMode = true;
     isLiveStream = payload?.isLive !== false;
@@ -482,7 +485,18 @@ const initStream = (payload?: { isLive?: boolean }) => {
     currentFile = null;
     lineOffsets = null;
 
-    allocateStreamBuffers(); // ✅ Lazily allocate Stream SharedArrayBuffers ONLY when stream starts
+    allocateStreamBuffers(); // Lazily allocate Stream SharedArrayBuffers ONLY when stream starts
+
+    // Re-attach views to original SharedArrayBuffers if a prior stream expanded beyond initial capacity
+    if (logSharedBuffer && logBuffer.buffer !== logSharedBuffer) {
+        logBuffer = new Uint8Array(logSharedBuffer);
+    }
+    if (offsetSharedBuffer && lineOffsetsStream.buffer !== offsetSharedBuffer) {
+        lineOffsetsStream = new Uint32Array(offsetSharedBuffer);
+    }
+    if (lengthSharedBuffer && lineLengthsStream.buffer !== lengthSharedBuffer) {
+        lineLengthsStream = new Uint32Array(lengthSharedBuffer);
+    }
 
     // Reset Binary Store
     logBufferPtr = 0;
@@ -491,26 +505,64 @@ const initStream = (payload?: { isLive?: boolean }) => {
     BookmarkManager.clearAll();
     streamBuffer = '';
     filteredIndices = (filteredIndicesBuffer as any).subarray(0, 0);
-    timestampCache = new Float64Array(MAX_LINES);
+    // Reuse existing 160MB timestampCache buffer instead of re-allocating on every live clear
+    if (!timestampCache || timestampCache.length !== MAX_LINES) {
+        timestampCache = new Float64Array(MAX_LINES);
+    }
     lastFilterNotifyTime = 0;
     currentFilterRequestId++;
     filterCache.clear();
-    respond({ type: 'STATUS_UPDATE', payload: { status: 'loading', mode: 'stream' } });
-    
-    // 🐧 Hyungnim! Even if there's no data yet, the worker is ready, so we declare Ready immediately.
-    // This allows the loading spinner to stop and show an empty screen before data reception.
-    respond({ 
-        type: 'FILTER_COMPLETE', 
-        payload: { matchCount: 0, totalLines: 0, visualBookmarks: [] } 
+
+    // Ensure UI renderer always holds active SharedArrayBuffer references in stream mode
+    sendSharedBuffers();
+
+    // Avoid toggling workerReady to false on live clear to prevent HyperLogRenderer unmount/remount flicker
+    if (!payload?.isClear) {
+        respond({ type: 'STATUS_UPDATE', payload: { status: 'loading', mode: 'stream' } });
+    }
+
+    respond({
+        type: 'FILTER_COMPLETE',
+        payload: { matchCount: 0, totalLines: 0, visualBookmarks: [] }
     });
-    respond({ type: 'STATUS_UPDATE', payload: { status: 'ready' } });
+    if (!payload?.isClear) {
+        respond({ type: 'STATUS_UPDATE', payload: { status: 'ready' } });
+    }
 };
 
 // --- Handler: Process Chunk (Stream) ---
 let streamBuffer = '';
-// ✅ Performance: Throttle FILTER_COMPLETE messages to ensure smooth 30+ FPS rendering
+// Performance: Throttle FILTER_COMPLETE messages to ensure smooth 30+ FPS rendering with trailing flush
 let lastFilterNotifyTime = 0;
+let liveNotifyTimer: ReturnType<typeof setTimeout> | null = null;
 const MIN_NOTIFY_INTERVAL_MS = 32; // Reduced from 500ms for buttery smooth live streaming
+
+const clearLiveNotifyTimer = () => {
+    if (liveNotifyTimer !== null) {
+        clearTimeout(liveNotifyTimer);
+        liveNotifyTimer = null;
+    }
+};
+
+const notifyLiveStreamUpdate = () => {
+    respond({
+        type: 'FILTER_COMPLETE',
+        payload: {
+            matchCount: filteredIndices ? filteredIndices.length : 0,
+            totalLines: streamLineCount,
+            visualBookmarks: getVisualBookmarks()
+        }
+    });
+    lastFilterNotifyTime = Date.now();
+    calculateHistogram({
+        filteredIndices,
+        timestampCache,
+        respond,
+        currentFile,
+        lineOffsets,
+        isStreamMode
+    });
+};
 
 const processChunk = (chunk: string) => {
     if (!isStreamMode) return;
@@ -594,28 +646,21 @@ const processChunk = (chunk: string) => {
     // ✅ Performance: Invalidate bookmark cache when filtered indices change
     invalidateBookmarkCache();
 
-    // ✅ Send intermediate FILTER_COMPLETE only when isLiveStream is true (Tizen real-time stream)
+    // Send intermediate FILTER_COMPLETE only when isLiveStream is true (Tizen real-time stream)
     // File read streams (isLive: false) send only once at STREAM_DONE to prevent flickering
     if (isLiveStream) {
         const now = Date.now();
-        if (now - lastFilterNotifyTime >= MIN_NOTIFY_INTERVAL_MS) {
-            respond({
-                type: 'FILTER_COMPLETE',
-                payload: {
-                    matchCount: filteredIndices ? filteredIndices.length : 0,
-                    totalLines: streamLineCount, // Changed from streamLines.length
-                    visualBookmarks: getVisualBookmarks()
+        const elapsed = now - lastFilterNotifyTime;
+        if (elapsed >= MIN_NOTIFY_INTERVAL_MS) {
+            clearLiveNotifyTimer();
+            notifyLiveStreamUpdate();
+        } else if (liveNotifyTimer === null) {
+            liveNotifyTimer = setTimeout(() => {
+                liveNotifyTimer = null;
+                if (isStreamMode && isLiveStream) {
+                    notifyLiveStreamUpdate();
                 }
-            });
-            lastFilterNotifyTime = now;
-            calculateHistogram({
-                filteredIndices,
-                timestampCache,
-                respond,
-                currentFile,
-                lineOffsets,
-                isStreamMode
-            });
+            }, MIN_NOTIFY_INTERVAL_MS - elapsed);
         }
     }
 };
@@ -1077,6 +1122,7 @@ ctx.onmessage = async (evt: MessageEvent<LogWorkerMessage>) => {
             processChunk(payload);
             break;
         case 'STREAM_DONE':
+            clearLiveNotifyTimer();
             if (streamBuffer.length > 0) {
                 processChunk('');
             }

@@ -52,6 +52,14 @@ export function useLogViewerScroll({
         }
     }, [onSyncScroll]);
 
+    // Restore auto-scroll when a live stream is cleared to 0 matches
+    useEffect(() => {
+        if (isStreamMode && totalMatches === 0) {
+            setAtBottom(true);
+            setIsAutoScrollPaused(false);
+        }
+    }, [isStreamMode, totalMatches]);
+
     // Smart Auto-Scroll (Only for live stream mode)
     useEffect(() => {
         if (isStreamMode && !isAutoScrollPaused && atBottom && totalMatches > 0) {

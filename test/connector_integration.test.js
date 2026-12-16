@@ -176,6 +176,36 @@ describe('Live Logging Ecosystem Integration', () => {
             expect(mockSSHStream.write).toHaveBeenCalledWith('pkill dlogutil\n');
         });
 
+        it('SSH Live Clear: Discards pending pre-clear logs on ssh_clear and continues streaming without ssh_write', () => {
+            socket.emit('connect_ssh', {
+                host: '1.2.3.4',
+                command: 'dlogutil -v kerneltime',
+                tags: []
+            });
+
+            mockSSHConnection.emit('ready');
+            vi.advanceTimersByTime(600);
+            socket.emit.mockClear();
+
+            // Queue pre-clear data in batch buffer and clear before flush
+            mockSSHStream.emit('data', Buffer.from('STALE_SSH_LOG\n'));
+            socket.emit('ssh_clear');
+            vi.advanceTimersByTime(50);
+
+            expect(socket.emit.mock.calls.filter(c => c[0] === 'log_data')).toHaveLength(0);
+
+            // Incoming logs after clear must immediately continue streaming without ssh_write
+            mockSSHStream.emit('data', Buffer.from('FRESH_SSH_LOG\n'));
+            vi.advanceTimersByTime(50);
+
+            const emitted = socket.emit.mock.calls
+                .filter(c => c[0] === 'log_data')
+                .map(c => c[1])
+                .join('');
+            expect(emitted).toContain('FRESH_SSH_LOG');
+            expect(emitted).not.toContain('STALE_SSH_LOG');
+        });
+
         it('SSH Authentication: Password request/response flow', () => {
             socket.emit('connect_ssh', { host: 'dev' });
             const finish = vi.fn();

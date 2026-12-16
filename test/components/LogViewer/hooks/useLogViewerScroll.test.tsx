@@ -38,11 +38,12 @@ describe('useLogViewerScroll', () => {
         expect(result.current.dynamicOverscan).toBe(LOG_VIEW_CONFIG.OVERSCAN_COUNT);
     });
 
-    it('triggers auto-scroll when atBottom is true and new matches arrive', () => {
+    it('triggers auto-scroll when atBottom is true and new matches arrive in stream mode', () => {
         const { result, rerender } = renderHook((props: any) => useLogViewerScroll(props), {
             initialProps: {
                 totalMatches: 100,
                 workerReady: true,
+                isStreamMode: true,
                 callbacks: { scrollToIndex: mockScrollToIndex },
             }
         });
@@ -53,6 +54,7 @@ describe('useLogViewerScroll', () => {
         rerender({
             totalMatches: 150,
             workerReady: true,
+            isStreamMode: true,
             callbacks: { scrollToIndex: mockScrollToIndex },
         });
 
@@ -62,6 +64,51 @@ describe('useLogViewerScroll', () => {
         });
 
         expect(mockScrollToIndex).toHaveBeenCalledWith(149, { align: 'end' });
+    });
+
+    it('restores auto-scroll after live stream clear (totalMatches drops to 0) and scrolls on subsequent logs', () => {
+        const { result, rerender } = renderHook((props: any) => useLogViewerScroll(props), {
+            initialProps: {
+                totalMatches: 100,
+                workerReady: true,
+                isStreamMode: true,
+                callbacks: { scrollToIndex: mockScrollToIndex },
+            }
+        });
+
+        act(() => {
+            result.current.handleAtBottomChange(false);
+            result.current.setIsAutoScrollPaused(true);
+        });
+        expect(result.current.atBottom).toBe(false);
+        expect(result.current.isAutoScrollPaused).toBe(true);
+
+        // Simulate screen clear in live stream mode
+        rerender({
+            totalMatches: 0,
+            workerReady: true,
+            isStreamMode: true,
+            callbacks: { scrollToIndex: mockScrollToIndex },
+        });
+
+        expect(result.current.atBottom).toBe(true);
+        expect(result.current.isAutoScrollPaused).toBe(false);
+
+        mockScrollToIndex.mockClear();
+
+        // New live logs arrive after clear -> must auto-scroll to end
+        rerender({
+            totalMatches: 25,
+            workerReady: true,
+            isStreamMode: true,
+            callbacks: { scrollToIndex: mockScrollToIndex },
+        });
+
+        act(() => {
+            vi.runAllTimers();
+        });
+
+        expect(mockScrollToIndex).toHaveBeenCalledWith(24, { align: 'end' });
     });
 
     it('does not auto-scroll if auto-scroll is paused', () => {

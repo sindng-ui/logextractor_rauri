@@ -226,6 +226,42 @@ describe('SDB Connection Critical Path', () => {
             expect(logDataEvent, 'Log data must be streamed to client').toBeDefined();
             expect(logDataEvent[1]).toContain('Test Log Line');
         });
+
+        it('MUST discard buffered pre-clear logs on sdb_clear and continue streaming new logs without sdb_write', async () => {
+            socket.emit('connect_sdb', {
+                deviceId: 'test',
+                command: 'dlogutil -v kerneltime'
+            });
+
+            const verifyProcess = mockSpawn.mock.results[0].value;
+            verifyProcess.stdout.emit('data', Buffer.from('READY\n'));
+            verifyProcess.emit('close', 0);
+
+            await vi.runAllTimersAsync();
+
+            const logProcess = mockSpawn.mock.results[1].value;
+            socket.emit.mockClear();
+
+            // Queue log data before clear (within 20ms batch window)
+            logProcess.stdout.emit('data', Buffer.from('OLD_PRE_CLEAR_LINE\n'));
+
+            // Clear logs while dlogutil keeps running (NO sdb_write afterwards)
+            socket.emit('sdb_clear');
+
+            // Advance past batch window — pre-clear buffered log must not be emitted
+            vi.advanceTimersByTime(50);
+            const preClearEmissions = socket.emit.mock.calls.filter(call => call[0] === 'log_data');
+            expect(preClearEmissions).toHaveLength(0);
+
+            // Emit new live log data without calling sdb_write / stop+start logging
+            logProcess.stdout.emit('data', Buffer.from('NEW_POST_CLEAR_LINE\n'));
+            vi.advanceTimersByTime(50);
+
+            const postClearEmissions = socket.emit.mock.calls.filter(call => call[0] === 'log_data');
+            expect(postClearEmissions.length).toBeGreaterThan(0);
+            expect(postClearEmissions.map(c => c[1]).join('')).toContain('NEW_POST_CLEAR_LINE');
+            expect(postClearEmissions.map(c => c[1]).join('')).not.toContain('OLD_PRE_CLEAR_LINE');
+        });
     });
 
     describe('🟢 Command and tag substitution', () => {

@@ -41,8 +41,7 @@ const handleSocketConnection = (socket, deps = {}) => {
     let logBuffer = [];
     let flushTimer = null;
     const BATCH_INTERVAL = 20;
-    const decoder = new StringDecoder('utf8');
-    let ignoreLogs = false;
+    let decoder = new StringDecoder('utf8');
 
     const flushLogs = () => {
         if (logBuffer.length > 0) {
@@ -53,8 +52,16 @@ const handleSocketConnection = (socket, deps = {}) => {
         flushTimer = null;
     };
 
+    const clearLogBuffer = () => {
+        logBuffer = [];
+        decoder = new StringDecoder('utf8');
+        if (flushTimer) {
+            clearTimeout(flushTimer);
+            flushTimer = null;
+        }
+    };
+
     const handleLogData = (rawChunk) => {
-        if (ignoreLogs) return;
         const text = decoder.write(rawChunk);
         if (!text) return;
         logBuffer.push(text);
@@ -79,7 +86,6 @@ const handleSocketConnection = (socket, deps = {}) => {
         const normalizedOptions = { ...options, path: targetPath };
         console.log(`[Serial] Connection request from ${socket.id} to ${targetPath}`);
         isIntentionalSerialDisconnect = false;
-        ignoreLogs = false;
 
         activeSerial.connect(socket.id, normalizedOptions, {
             onOpen: () => {
@@ -126,7 +132,6 @@ const handleSocketConnection = (socket, deps = {}) => {
             sshClient.end();
         }
         isIntentionalSshDisconnect = false;
-        ignoreLogs = false;
 
         try {
             sshClient = new ActiveSSHClient();
@@ -238,20 +243,14 @@ const handleSocketConnection = (socket, deps = {}) => {
     });
 
     socket.on('ssh_write', (data) => {
-        ignoreLogs = false;
         if (sshStream && sshStream.writable) {
             sshStream.write(data);
         }
     });
 
     socket.on('ssh_clear', () => {
-        console.log('[SSH] Clear requested (Soft Clear). Ignoring incoming logs until next command...');
-        ignoreLogs = true;
-        logBuffer = [];
-        if (flushTimer) {
-            clearTimeout(flushTimer);
-            flushTimer = null;
-        }
+        console.log('[SSH] Clear requested. Cleared pending server log buffer.');
+        clearLogBuffer();
     });
 
     socket.on('disconnect_ssh', () => {
@@ -273,7 +272,6 @@ const handleSocketConnection = (socket, deps = {}) => {
             sdbProcess = null;
         }
         isIntentionalSdbDisconnect = false;
-        ignoreLogs = false;
 
         let targetArgs = [];
         if (deviceId && deviceId.trim() !== '' && deviceId !== 'auto-detect') {
@@ -428,20 +426,14 @@ const handleSocketConnection = (socket, deps = {}) => {
     });
 
     socket.on('sdb_write', (data) => {
-        ignoreLogs = false;
         if (sdbProcess && sdbProcess.stdin && sdbProcess.stdin.writable) {
             sdbProcess.stdin.write(data);
         }
     });
 
     socket.on('sdb_clear', () => {
-        console.log('[SDB] Clear requested (Soft Clear). Ignoring incoming logs until next command...');
-        ignoreLogs = true;
-        logBuffer = [];
-        if (flushTimer) {
-            clearTimeout(flushTimer);
-            flushTimer = null;
-        }
+        console.log('[SDB] Clear requested. Cleared pending server log buffer.');
+        clearLogBuffer();
     });
 
     socket.on('disconnect_sdb', () => {

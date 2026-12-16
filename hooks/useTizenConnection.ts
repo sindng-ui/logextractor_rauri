@@ -180,6 +180,10 @@ export function useTizenConnection({
         }
 
         if (leftWorkerRef.current) {
+            if (tizenBufferTimeout.current) {
+                clearTimeout(tizenBufferTimeout.current);
+                tizenBufferTimeout.current = null;
+            }
             setLeftTotalLines(0);
             setLeftFilteredCount(0);
             setActiveLineIndexLeft(-1);
@@ -187,7 +191,7 @@ export function useTizenConnection({
             setLeftBookmarks(new Set());
             setClearCacheTick(t => t + 1);
             tizenBuffer.current = [];
-            leftWorkerRef.current.postMessage({ type: 'INIT_STREAM' });
+            leftWorkerRef.current.postMessage({ type: 'INIT_STREAM', payload: { isLive: true, isClear: true } });
         }
     }, [tizenSocket, connectionMode, leftFileName, leftWorkerRef, setLeftTotalLines, setLeftFilteredCount, setActiveLineIndexLeft, setSelectedIndicesLeft, setLeftBookmarks]);
 
@@ -230,6 +234,10 @@ export function useTizenConnection({
 
     useEffect(() => {
         return () => {
+            if (tizenBufferTimeout.current) {
+                clearTimeout(tizenBufferTimeout.current);
+                tizenBufferTimeout.current = null;
+            }
             if (tizenSocket) {
                 tizenSocket.emit('disconnect_sdb');
                 tizenSocket.emit('disconnect_ssh');

@@ -716,8 +716,8 @@ const LogSession: React.FC<LogSessionProps> = ({
                                 // Check if we are in this session (should be active)
                                 if (!isActive) return;
 
-                                // Ctrl + Shift + X: Clear Logs (SSH/SDB connection only)
-                                if (e.shiftKey && (e.key === 'x' || e.key === 'X')) {
+                                // Ctrl + Shift + X: Clear Logs (SSH/SDB connection only, IME-safe KeyX)
+                                if (e.shiftKey && (e.code === 'KeyX' || e.key === 'x' || e.key === 'X')) {
                                     e.preventDefault();
                                     e.stopPropagation();
                                     if (tizenSocket) {
@@ -1298,7 +1298,7 @@ const LogSession: React.FC<LogSessionProps> = ({
                             <button
                                 onClick={handleClearLogs}
                                 className="p-1.5 text-slate-500 hover:text-red-400 rounded-md hover:bg-white/5 transition-colors"
-                                title="Clear Logs"
+                                title="Clear Logs (Ctrl+Shift+X)"
                             >
                                 <Eraser size={16} />
                             </button>

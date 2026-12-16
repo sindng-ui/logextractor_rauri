@@ -183,11 +183,21 @@ export const HyperLogRenderer = React.memo(React.forwardRef<HyperLogHandle, Hype
 
 
     const cachedLinesRef = useRef(cachedLines);
+    const cacheEpochRef = useRef(0);
     useEffect(() => { cachedLinesRef.current = cachedLines; }, [cachedLines]);
 
-    // ✅ Clear internal cache when clearCacheTick changes (syncs with wrapper's clear action).
-    useEffect(() => {
-        setCachedLines(new Map());
+    // Synchronously clear internal cache, pending requests, and scroll state when clearCacheTick changes.
+    useLayoutEffect(() => {
+        cacheEpochRef.current += 1;
+        const empty = new Map<number, CachedLine>();
+        cachedLinesRef.current = empty;
+        pendingIndices.current.clear();
+        setCachedLines(empty);
+        if (scrollContainerRef.current && totalCount === 0) {
+            scrollContainerRef.current.scrollTop = 0;
+            scrollTopRef.current = 0;
+            setStableScrollTop(0);
+        }
     }, [clearCacheTick]);
 
     // levelMatchers가 변경될 때 캐시되어 있는 라인들의 색상을 즉각 재평가하여 0ms 실시간 반영! ⚡
@@ -231,12 +241,19 @@ export const HyperLogRenderer = React.memo(React.forwardRef<HyperLogHandle, Hype
             else if (options?.align === 'end') targetTop -= viewportHeight - rowHeight;
 
             scrollContainerRef.current.scrollTop = Math.max(0, targetTop);
+            scrollTopRef.current = scrollContainerRef.current.scrollTop;
         },
         scrollBy: (options: { top: number }) => {
-            if (scrollContainerRef.current) scrollContainerRef.current.scrollTop += options.top;
+            if (scrollContainerRef.current) {
+                scrollContainerRef.current.scrollTop += options.top;
+                scrollTopRef.current = scrollContainerRef.current.scrollTop;
+            }
         },
         scrollTo: (options: { top: number }) => {
-            if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = options.top;
+            if (scrollContainerRef.current) {
+                scrollContainerRef.current.scrollTop = options.top;
+                scrollTopRef.current = scrollContainerRef.current.scrollTop;
+            }
         },
         getScrollTop: () => scrollTopRef.current,
         getCenterLineInfo: () => {
@@ -315,11 +332,15 @@ export const HyperLogRenderer = React.memo(React.forwardRef<HyperLogHandle, Hype
             }
 
             // Fallback: Legacy IPC Fetch
+            const requestEpoch = cacheEpochRef.current;
             for (let i = batchStart; i < batchStart + batchCount; i++) pendingIndices.current.add(i);
 
             try {
                 console.log(`[PINGU-DEBUG-RENDERER] loadVisibleLines requesting lines: start=${batchStart}, count=${batchCount}, totalCount=${totalCount}`);
                 const lines = await onScrollRequest(batchStart, batchCount);
+                if (requestEpoch !== cacheEpochRef.current) {
+                    return;
+                }
                 if (!lines || lines.length === 0) {
                     console.warn(`[HyperLog] onScrollRequest(${batchStart}, ${batchCount}) returned NO lines! Total MatchCount: ${totalCount}`);
                     for (let i = batchStart; i < batchStart + batchCount; i++) pendingIndices.current.delete(i);
@@ -328,6 +349,9 @@ export const HyperLogRenderer = React.memo(React.forwardRef<HyperLogHandle, Hype
                 console.log(`[PINGU-DEBUG-RENDERER] loadVisibleLines successfully received ${lines.length} lines for batch ${batchStart}`);
                 processLines(batchStart, batchCount, lines);
             } catch (err) {
+                if (requestEpoch === cacheEpochRef.current) {
+                    for (let i = batchStart; i < batchStart + batchCount; i++) pendingIndices.current.delete(i);
+                }
                 console.error('[Renderer] Batch fetch failed', err);
             }
         }
@@ -490,6 +514,12 @@ export const HyperLogRenderer = React.memo(React.forwardRef<HyperLogHandle, Hype
         const width = canvas.width / dpr;
         const height = canvas.height / dpr;
 
+        const maxValidScrollTop = Math.max(0, (totalCount * rowHeight) - height);
+        if (scrollTopRef.current > maxValidScrollTop) {
+            scrollTopRef.current = scrollContainerRef.current
+                ? Math.min(scrollContainerRef.current.scrollTop, maxValidScrollTop)
+                : maxValidScrollTop;
+        }
         const currentScrollTop = scrollTopRef.current;
         const currentScrollLeft = scrollLeftRef.current; // ✅ NEW
         const visibleStart = Math.floor(currentScrollTop / rowHeight);

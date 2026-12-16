@@ -339,12 +339,11 @@ pub async fn sdb_connect(
 
 #[tauri::command]
 pub async fn sdb_write(data: String) -> Result<(), String> {
-    let sess = {
+    let stdin_arc = {
         let guard = get_sdb_session().lock().map_err(|e| e.to_string())?;
-        guard.as_ref().map(|s| (Arc::clone(&s.stdin), s.emitter.clone()))
+        guard.as_ref().map(|s| Arc::clone(&s.stdin))
     };
-    if let Some((stdin_arc, emitter)) = sess {
-        emitter.resume();
+    if let Some(stdin_arc) = stdin_arc {
         let mut stdin_guard = stdin_arc.lock().await;
         if let Some(ref mut stdin) = *stdin_guard {
             stdin.write_all(data.as_bytes()).await.map_err(|e| e.to_string())?;

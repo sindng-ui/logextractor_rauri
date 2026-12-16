@@ -13,7 +13,7 @@ Welcome to the architectural map of **HappyTool Tauri** (Tauri 2.0 Standalone Hi
   - `src-tauri/src/commands/file_io.rs` (Zero-Copy `tauri::ipc::Response` 50MB Segment Reader with 15s File Handle Pooling)
   - `src-tauri/src/commands/window_os.rs` (Window State Persistence, Native WebView2 Zoom, Clipboard, Opener, Frameless Controls)
   - `src-tauri/src/commands/settings_cli.rs` (Settings Sync, SDB Command Runner, Headless CLI Mode)
-  - `src-tauri/src/commands/stream_engine.rs` (Background Socket.IO Server Spawner & Native Serial/SDB/Scroll Stream Fallback)
+  - `src-tauri/src/commands/stream_engine.rs`, `stream_sdb.rs`, `stream_ssh.rs`, `stream_serial.rs` (Native Rust SDB/SSH/Serial live streaming with `LogBatchEmitter` 20ms batching, `clear_gen: AtomicU64` generation-based uninterrupted live screen clear, UTF-8 streaming decoder, and Socket.IO fallback spawner)
   - `src-tauri/src/commands/updater.rs` (GitHub Release SemVer Updater, Streaming Installer Download, Windows Silent Install & Relaunch)
 - **Platform Bridge & Streaming**:
   - `utils/tauriBridge.ts`: 1:1 `window.electronAPI` emulation, synchronous `getZoomFactor()`, `.title-drag` window dragging delegation, and local file path registry.

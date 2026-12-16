@@ -325,7 +325,6 @@ pub async fn ssh_write(data: String) -> Result<(), String> {
         get_ssh_session().lock().ok().and_then(|g| g.clone())
     };
     if let Some(s) = sess {
-        s.emitter.resume();
         let _ = s.write_tx.send(data.into_bytes());
     }
     Ok(())

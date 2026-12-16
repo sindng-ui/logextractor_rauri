@@ -3,7 +3,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
@@ -71,8 +71,8 @@ pub(crate) fn decode_utf8_streaming(pending: &mut Vec<u8>, chunk: &[u8]) -> Stri
 }
 
 enum BatchEvent {
-    Data(Vec<u8>),
-    Clear,
+    Data { gen: u64, bytes: Vec<u8> },
+    Clear { gen: u64 },
     Debug(String),
     FlushAndStop,
 }
@@ -80,7 +80,7 @@ enum BatchEvent {
 #[derive(Clone)]
 pub(crate) struct LogBatchEmitter {
     tx: mpsc::UnboundedSender<BatchEvent>,
-    ignore_logs: Arc<AtomicBool>,
+    clear_gen: Arc<AtomicU64>,
 }
 
 impl LogBatchEmitter {
@@ -90,8 +90,26 @@ impl LogBatchEmitter {
         save_to_file: bool,
         debug_mode: bool,
     ) -> Self {
+        let emit_app = app.clone();
+        Self::with_emit_fn(
+            Arc::new(move |payload: String| {
+                let _ = emit_app.emit("tauri-log-data", payload);
+            }),
+            prefix,
+            save_to_file,
+            debug_mode,
+        )
+    }
+
+    pub(crate) fn with_emit_fn(
+        emit_fn: Arc<dyn Fn(String) + Send + Sync>,
+        prefix: &str,
+        save_to_file: bool,
+        debug_mode: bool,
+    ) -> Self {
         let (tx, mut rx) = mpsc::unbounded_channel::<BatchEvent>();
-        let ignore_logs = Arc::new(AtomicBool::new(false));
+        let clear_gen = Arc::new(AtomicU64::new(0));
+        let clear_gen_rx = Arc::clone(&clear_gen);
 
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -102,7 +120,7 @@ impl LogBatchEmitter {
         let mut save_file: Option<File> = if save_to_file {
             let p = log_dir.join(format!("{}_{}.txt", prefix, ts));
             if let Ok(f) = OpenOptions::new().create(true).append(true).open(&p) {
-                let _ = app.emit("tauri-log-data", format!("[System] Saving logs to file: {}\n", p.display()));
+                emit_fn(format!("[System] Saving logs to file: {}\n", p.display()));
                 Some(f)
             } else {
                 None
@@ -118,9 +136,10 @@ impl LogBatchEmitter {
             None
         };
 
-        tauri::async_runtime::spawn(async move {
+        let task = async move {
             let mut utf8_pending: Vec<u8> = Vec::new();
             let mut text_buffer = String::new();
+            let mut active_gen: u64 = 0;
             let flush_timer = tokio::time::sleep(Duration::from_millis(20));
             tokio::pin!(flush_timer);
             let mut timer_active = false;
@@ -129,15 +148,30 @@ impl LogBatchEmitter {
                 tokio::select! {
                     maybe_evt = rx.recv() => {
                         match maybe_evt {
-                            Some(BatchEvent::Data(bytes)) => {
+                            Some(BatchEvent::Data { gen, bytes }) => {
                                 if let Some(ref mut f) = save_file {
                                     let _ = f.write_all(&bytes);
+                                }
+                                let latest_gen = clear_gen_rx.load(Ordering::Acquire);
+                                if gen < latest_gen || gen < active_gen {
+                                    continue;
+                                }
+                                if gen > active_gen {
+                                    utf8_pending.clear();
+                                    text_buffer.clear();
+                                    timer_active = false;
+                                    active_gen = gen;
                                 }
                                 let s = decode_utf8_streaming(&mut utf8_pending, &bytes);
                                 if !s.is_empty() {
                                     text_buffer.push_str(&s);
                                     if text_buffer.len() >= 256 * 1024 {
-                                        let _ = app.emit("tauri-log-data", std::mem::take(&mut text_buffer));
+                                        if active_gen == clear_gen_rx.load(Ordering::Acquire) {
+                                            emit_fn(std::mem::take(&mut text_buffer));
+                                        } else {
+                                            text_buffer.clear();
+                                            utf8_pending.clear();
+                                        }
                                         timer_active = false;
                                     } else if !timer_active {
                                         flush_timer.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(20));
@@ -145,7 +179,10 @@ impl LogBatchEmitter {
                                     }
                                 }
                             }
-                            Some(BatchEvent::Clear) => {
+                            Some(BatchEvent::Clear { gen }) => {
+                                if gen > active_gen {
+                                    active_gen = gen;
+                                }
                                 utf8_pending.clear();
                                 text_buffer.clear();
                                 timer_active = false;
@@ -160,12 +197,14 @@ impl LogBatchEmitter {
                                 }
                             }
                             Some(BatchEvent::FlushAndStop) | None => {
-                                if !utf8_pending.is_empty() {
-                                    text_buffer.push_str(&String::from_utf8_lossy(&utf8_pending));
-                                    utf8_pending.clear();
-                                }
-                                if !text_buffer.is_empty() {
-                                    let _ = app.emit("tauri-log-data", std::mem::take(&mut text_buffer));
+                                if active_gen == clear_gen_rx.load(Ordering::Acquire) {
+                                    if !utf8_pending.is_empty() {
+                                        text_buffer.push_str(&String::from_utf8_lossy(&utf8_pending));
+                                        utf8_pending.clear();
+                                    }
+                                    if !text_buffer.is_empty() {
+                                        emit_fn(std::mem::take(&mut text_buffer));
+                                    }
                                 }
                                 break;
                             }
@@ -173,22 +212,37 @@ impl LogBatchEmitter {
                     }
                     _ = &mut flush_timer, if timer_active => {
                         if !text_buffer.is_empty() {
-                            let _ = app.emit("tauri-log-data", std::mem::take(&mut text_buffer));
+                            if active_gen == clear_gen_rx.load(Ordering::Acquire) {
+                                emit_fn(std::mem::take(&mut text_buffer));
+                            } else {
+                                text_buffer.clear();
+                                utf8_pending.clear();
+                            }
                         }
                         timer_active = false;
                     }
                 }
             }
-        });
+        };
 
-        Self { tx, ignore_logs }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(task);
+        } else {
+            tauri::async_runtime::spawn(task);
+        }
+
+        Self { tx, clear_gen }
     }
 
     pub fn push_bytes(&self, bytes: &[u8]) {
-        if bytes.is_empty() || self.ignore_logs.load(Ordering::Acquire) {
+        if bytes.is_empty() {
             return;
         }
-        let _ = self.tx.send(BatchEvent::Data(bytes.to_vec()));
+        let gen = self.clear_gen.load(Ordering::Acquire);
+        let _ = self.tx.send(BatchEvent::Data {
+            gen,
+            bytes: bytes.to_vec(),
+        });
     }
 
     pub fn debug_log(&self, line: &str) {
@@ -196,12 +250,8 @@ impl LogBatchEmitter {
     }
 
     pub fn clear(&self) {
-        self.ignore_logs.store(true, Ordering::Release);
-        let _ = self.tx.send(BatchEvent::Clear);
-    }
-
-    pub fn resume(&self) {
-        self.ignore_logs.store(false, Ordering::Release);
+        let next_gen = self.clear_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = self.tx.send(BatchEvent::Clear { gen: next_gen });
     }
 
     pub fn flush_and_close(&self) {
@@ -388,5 +438,58 @@ short
         assert_eq!(parsed[0]["type"], "device");
         assert_eq!(parsed[1]["id"], "emulator-26101");
         assert_eq!(parsed[1]["type"], "offline");
+    }
+
+    #[tokio::test]
+    async fn clear_drops_buffered_pre_clear_logs_and_emits_new_logs_immediately() {
+        let emitted = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&emitted);
+        let emitter = LogBatchEmitter::with_emit_fn(
+            Arc::new(move |chunk: String| {
+                sink.lock().unwrap().push(chunk);
+            }),
+            "test",
+            false,
+            false,
+        );
+
+        emitter.push_bytes(b"old pre-clear log line\n");
+        emitter.clear();
+        emitter.push_bytes(b"new post-clear log line\n");
+
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        emitter.flush_and_close();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let combined = emitted.lock().unwrap().join("");
+        assert!(!combined.contains("old pre-clear log line"));
+        assert!(combined.contains("new post-clear log line"));
+    }
+
+    #[tokio::test]
+    async fn multiple_consecutive_clears_and_split_utf8_do_not_corrupt_subsequent_logs() {
+        let emitted = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&emitted);
+        let emitter = LogBatchEmitter::with_emit_fn(
+            Arc::new(move |chunk: String| {
+                sink.lock().unwrap().push(chunk);
+            }),
+            "test",
+            false,
+            false,
+        );
+
+        let split_hangul = "가".as_bytes();
+        emitter.push_bytes(&split_hangul[..2]);
+        emitter.clear();
+        emitter.clear();
+        emitter.push_bytes("정상 로그\n".as_bytes());
+
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        emitter.flush_and_close();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let combined = emitted.lock().unwrap().join("");
+        assert_eq!(combined, "정상 로그\n");
     }
 }

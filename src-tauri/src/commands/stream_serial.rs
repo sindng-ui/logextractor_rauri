@@ -180,12 +180,11 @@ pub async fn serial_connect(
 
 #[tauri::command]
 pub async fn serial_write(data: String) -> Result<(), String> {
-    let sess = {
+    let writer_arc = {
         let guard = get_serial_session().lock().map_err(|e| e.to_string())?;
-        guard.as_ref().map(|s| (Arc::clone(&s.writer), s.emitter.clone()))
+        guard.as_ref().map(|s| Arc::clone(&s.writer))
     };
-    if let Some((writer_arc, emitter)) = sess {
-        emitter.resume();
+    if let Some(writer_arc) = writer_arc {
         let bytes = data.into_bytes();
         tokio::task::spawn_blocking(move || {
             if let Ok(mut w) = writer_arc.lock() {

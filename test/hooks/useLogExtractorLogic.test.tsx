@@ -128,6 +128,69 @@ describe('useLogExtractorLogic (Frontend Logic)', () => {
         expect(leftWorker.postMessage).toHaveBeenCalledWith({ type: 'INIT_STREAM', payload: { isLive: true } });
     });
 
+    it('should clear pending buffer on handleClearLogs, post live isClear INIT_STREAM, and keep flushing subsequent logs', () => {
+        vi.useFakeTimers();
+        const { result } = renderHook(() => useLogExtractorLogic(defaultProps));
+
+        const mockSocket = Object.assign(new EventEmitter(), {
+            disconnect: vi.fn(),
+            connect: vi.fn(),
+            off: vi.fn(),
+            removeListener: vi.fn(),
+            removeAllListeners: vi.fn(),
+        });
+        const emitSpy = vi.spyOn(mockSocket, 'emit');
+
+        act(() => {
+            result.current.handleTizenStreamStart(mockSocket as any, 'test-device', 'sdb');
+        });
+
+        const leftWorker = MockWorker.instances[0];
+        leftWorker.postMessage.mockClear();
+        emitSpy.mockClear();
+
+        // Buffer a pre-clear log chunk (not yet flushed due to 32ms buffer timeout)
+        act(() => {
+            mockSocket.emit('log_data', 'PRE_CLEAR_BUFFERED_LINE\n');
+        });
+
+        // Trigger clear before the 32ms flush fires
+        act(() => {
+            result.current.handleClearLogs();
+        });
+
+        expect(emitSpy).toHaveBeenCalledWith('sdb_clear', { deviceId: 'test-device' });
+        expect(leftWorker.postMessage).toHaveBeenCalledWith({
+            type: 'INIT_STREAM',
+            payload: { isLive: true, isClear: true },
+        });
+
+        leftWorker.postMessage.mockClear();
+
+        // Advance past old 32ms timeout — stale buffered line must NOT be flushed
+        act(() => {
+            vi.advanceTimersByTime(50);
+        });
+        expect(leftWorker.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({
+            type: 'PROCESS_CHUNK',
+        }));
+
+        // Emit new live log data after clear — must flush cleanly to worker
+        act(() => {
+            mockSocket.emit('log_data', 'POST_CLEAR_LIVE_LINE\n');
+        });
+        act(() => {
+            vi.advanceTimersByTime(50);
+        });
+
+        expect(leftWorker.postMessage).toHaveBeenCalledWith({
+            type: 'PROCESS_CHUNK',
+            payload: 'POST_CLEAR_LIVE_LINE\n',
+        });
+
+        vi.useRealTimers();
+    });
+
     // Skipped due to Timer/Environment flakiness in CLI (vitest)
     describe.skip('Timer Dependent Tests', () => {
         beforeEach(() => {
