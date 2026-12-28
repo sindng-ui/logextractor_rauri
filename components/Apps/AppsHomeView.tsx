@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Check, LayoutGrid, Loader2, RefreshCw, Sparkles } from 'lucide-react';
+import { Check, FlaskConical, LayoutGrid, Loader2, RefreshCw, Sparkles } from 'lucide-react';
 import { AppLauncherEntry } from '../../plugins/appsRegistry';
 import { useAppUpdater } from '../../hooks/useAppUpdater';
+import { isPrereleaseVersion } from '../../utils/appUpdater';
 import AppsLauncherPanel from './AppsLauncherPanel';
 import AppUpdateCard from './AppUpdateCard';
 
@@ -82,6 +83,25 @@ const AppsHomeView: React.FC<AppsHomeViewProps> = ({
     void checkForUpdates(true);
   }, [checkForUpdates]);
 
+  const handleUpdateClick = useCallback(() => {
+    void startOneClickUpdate();
+  }, [startOneClickUpdate]);
+
+  const handleCancelClick = useCallback(() => {
+    void cancelUpdate();
+  }, [cancelUpdate]);
+
+  const handleOpenReleasePage = useCallback(() => {
+    void openReleasePage();
+  }, [openReleasePage]);
+
+  const isBetaBuild = isPrereleaseVersion(updaterState.currentVersion);
+  const showDismissedPill =
+    updaterState.status === 'available' &&
+    updaterState.isDismissed &&
+    Boolean(updaterState.latestVersion) &&
+    !updaterState.isRollback;
+
   return (
     <div
       className="h-full w-full flex flex-col bg-[#070b14] text-slate-200 select-none overflow-hidden"
@@ -104,29 +124,76 @@ const AppsHomeView: React.FC<AppsHomeViewProps> = ({
           >
             v{updaterState.currentVersion}
           </span>
+          {isBetaBuild && (
+            <span
+              data-testid="apps-home-beta-badge"
+              title={`Running Beta prerelease (v${updaterState.currentVersion})`}
+              className="px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/35 text-[10px] font-mono font-bold uppercase tracking-wider text-amber-300 leading-none"
+            >
+              BETA
+            </span>
+          )}
         </div>
 
         {/* Quiet Header Update Status Pill */}
         <div className="flex items-center gap-1.5 no-drag" data-updater-area="true">
+          {updaterState.channel === 'beta' && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              title="Beta update channel active (click to manage in Settings)"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-amber-500/10 hover:bg-amber-500/20 border border-amber-400/30 text-[10.5px] font-mono font-semibold text-amber-300 transition-colors"
+            >
+              <FlaskConical size={10} />
+              <span>Beta Channel</span>
+            </button>
+          )}
           {updaterState.status === 'checking' ? (
             <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900/90 border border-slate-800 text-[11px] font-mono text-slate-400">
               <Loader2 size={11} className="animate-spin text-indigo-400" />
               <span>Checking updates</span>
             </div>
-          ) : updaterState.status === 'available' && updaterState.isDismissed && updaterState.latestVersion ? (
+          ) : showDismissedPill ? (
             <button
               type="button"
               onClick={revealDismissedUpdate}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-400/30 text-[11px] font-mono text-cyan-300 transition-colors"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-mono transition-colors ${
+                updaterState.isPrerelease
+                  ? 'bg-amber-500/10 hover:bg-amber-500/20 border-amber-400/30 text-amber-300'
+                  : 'bg-cyan-500/10 hover:bg-cyan-500/20 border-cyan-400/30 text-cyan-300'
+              }`}
               title="Show available update"
             >
-              <Sparkles size={11} />
+              {updaterState.isPrerelease ? <FlaskConical size={11} /> : <Sparkles size={11} />}
               <span>Update v{updaterState.latestVersion}</span>
+              {updaterState.isPrerelease && (
+                <span className="text-[9.5px] font-bold uppercase">BETA</span>
+              )}
             </button>
           ) : updaterState.status === 'available' && updaterState.latestVersion ? (
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-400/25 text-[11px] font-mono text-emerald-300">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-              <span>v{updaterState.latestVersion} available</span>
+            <div
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-mono ${
+                updaterState.isRollback
+                  ? 'bg-emerald-500/10 border-emerald-400/30 text-emerald-300'
+                  : updaterState.isPrerelease
+                  ? 'bg-amber-500/10 border-amber-400/30 text-amber-300'
+                  : 'bg-emerald-500/10 border-emerald-400/25 text-emerald-300'
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  updaterState.isPrerelease && !updaterState.isRollback
+                    ? 'bg-amber-400'
+                    : 'bg-emerald-400'
+                }`}
+              />
+              <span>
+                {updaterState.isRollback
+                  ? `Rollback v${updaterState.latestVersion}`
+                  : updaterState.isPrerelease
+                  ? `v${updaterState.latestVersion} beta`
+                  : `v${updaterState.latestVersion} available`}
+              </span>
             </div>
           ) : updaterState.status === 'up-to-date' ? (
             <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900/80 border border-slate-800/90 text-[11px] font-mono text-slate-400">
@@ -180,12 +247,12 @@ const AppsHomeView: React.FC<AppsHomeViewProps> = ({
         <div className="mt-3.5 w-full max-w-[560px]" data-updater-area="true">
           <AppUpdateCard
             state={updaterState}
-            onUpdateClick={() => void startOneClickUpdate()}
-            onCancelClick={() => void cancelUpdate()}
-            onRetryClick={() => void startOneClickUpdate()}
+            onUpdateClick={handleUpdateClick}
+            onCancelClick={handleCancelClick}
+            onRetryClick={handleUpdateClick}
             onDismissClick={dismissUpdate}
             onSkipVersionClick={skipVersion}
-            onOpenReleasePage={() => void openReleasePage()}
+            onOpenReleasePage={handleOpenReleasePage}
           />
         </div>
 

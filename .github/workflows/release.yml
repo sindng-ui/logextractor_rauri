@@ -5,6 +5,30 @@ on:
     branches:
       - master
       - main
+      - beta
+  workflow_dispatch:
+    inputs:
+      release_notes:
+        description: "Optional highlight notes to prepend to release notes"
+        required: false
+        default: ""
+  workflow_call:
+    inputs:
+      release_notes:
+        description: "Optional highlight notes to prepend to release notes"
+        required: false
+        type: string
+        default: ""
+      force_release:
+        description: "Force release even if version matches previous commit"
+        required: false
+        type: boolean
+        default: false
+      checkout_ref:
+        description: "Optional git ref to checkout (used by promote-stable workflow)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -15,37 +39,59 @@ jobs:
     outputs:
       should_release: ${{ steps.compare_version.outputs.should_release }}
       version: ${{ steps.pkg_version.outputs.version }}
+      is_prerelease: ${{ steps.pkg_version.outputs.is_prerelease }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.checkout_ref }}
           fetch-depth: 2
 
-      - name: Extract Current package.json Version
+      - name: Extract Current package.json Version & Channel
         id: pkg_version
         run: |
           CURRENT_VER=$(node -p "require('./package.json').version")
+          if [[ "$CURRENT_VER" == *-* ]]; then
+            IS_PRE="true"
+          else
+            IS_PRE="false"
+          fi
           echo "version=${CURRENT_VER}" >> "$GITHUB_OUTPUT"
-          echo "Current version in package.json: ${CURRENT_VER}"
+          echo "is_prerelease=${IS_PRE}" >> "$GITHUB_OUTPUT"
+          echo "Current version in package.json: ${CURRENT_VER} (is_prerelease=${IS_PRE})"
+
+          if [ "${{ github.ref_name }}" = "beta" ] && [ "$IS_PRE" = "false" ]; then
+            echo "::error::Stable version (${CURRENT_VER}) cannot be released from the 'beta' branch. Use a -beta.N version or promote via main."
+            exit 1
+          fi
 
       - name: Compare with Previous Commit Version
         id: compare_version
         run: |
-          git checkout HEAD~1 package.json 2>/dev/null || true
-          if [ -f package.json ]; then
-            PREV_VER=$(node -p "try { require('./package.json').version } catch(e) { '' }")
-          else
-            PREV_VER=""
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ inputs.force_release }}" = "true" ]; then
+            echo "Manual/promoted dispatch triggered. Triggering release!"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+
+          PREV_VER=$(git show HEAD~1:package.json 2>/dev/null | node -e "
+            const fs = require('fs');
+            try {
+              const data = fs.readFileSync(0, 'utf8');
+              console.log(JSON.parse(data).version || '');
+            } catch {
+              console.log('');
+            }
+          ")
           echo "Previous version: ${PREV_VER}"
-          git checkout HEAD package.json
 
           CURRENT_VER="${{ steps.pkg_version.outputs.version }}"
-          if [ -n "$CURRENT_VER" ] && [ "$CURRENT_VER" != "$PREV_VER" ]; then
-            echo "Version changed from '$PREV_VER' to '$CURRENT_VER'. Triggering release!"
+          EXISTING_TAG=$(git ls-remote --tags origin "refs/tags/v${CURRENT_VER}" || true)
+          if [ -n "$CURRENT_VER" ] && { [ "$CURRENT_VER" != "$PREV_VER" ] || [ -z "$EXISTING_TAG" ]; }; then
+            echo "Triggering release for v${CURRENT_VER} (prev='$PREV_VER', tag_exists=$([ -n "$EXISTING_TAG" ] && echo yes || echo no))"
             echo "should_release=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Version has not changed ($CURRENT_VER == $PREV_VER). Skipping build/release."
+            echo "Version v${CURRENT_VER} is already released ($CURRENT_VER == $PREV_VER). Skipping build/release."
             echo "should_release=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -57,6 +103,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.checkout_ref }}
           fetch-depth: 0
 
       - name: Setup Node.js
@@ -76,38 +123,111 @@ jobs:
         with:
           workspaces: './src-tauri -> target'
 
-      - name: Sync tauri.conf.json Version with package.json
+      - name: Verify tauri.conf.json Version Source
         run: |
           node -e "
             const fs = require('fs');
             const pkg = JSON.parse(fs.readFileSync('./package.json', 'utf8'));
             const tauriPath = './src-tauri/tauri.conf.json';
             const tauriConf = JSON.parse(fs.readFileSync(tauriPath, 'utf8'));
-            tauriConf.version = pkg.version;
-            fs.writeFileSync(tauriPath, JSON.stringify(tauriConf, null, 2));
-            console.log('Updated tauri.conf.json version to:', pkg.version);
+            if (String(tauriConf.version || '').endsWith('package.json')) {
+              console.log('tauri.conf.json reads version directly from package.json:', pkg.version);
+            } else {
+              tauriConf.version = pkg.version;
+              fs.writeFileSync(tauriPath, JSON.stringify(tauriConf, null, 2) + '\n');
+              console.log('Synced tauri.conf.json version to:', pkg.version);
+            }
           "
 
       - name: Install Frontend Dependencies
         run: npm ci
 
+      - name: Run Updater & Release Script Tests
+        run: npx vitest run test/utils/appUpdater.test.ts test/utils/releaseScripts.test.ts test/components/AppUpdateCard.test.tsx test/components/UpdateSettingsSection.test.tsx test/components/AppsLauncher.test.tsx test/utils/tauriBridge.test.tsx
+
+      - name: Verify Rust Backend Compilation & Test Build
+        run: cargo test --manifest-path src-tauri/Cargo.toml --no-run
+
       - name: Build Frontend
         run: npm run build
 
+      - name: Compute Release Metadata
+        id: release_meta
+        shell: bash
+        run: |
+          VER="${{ needs.check-version.outputs.version }}"
+          IS_PRE="${{ needs.check-version.outputs.is_prerelease }}"
+          if [ "$IS_PRE" = "true" ]; then
+            echo "release_name=HappyTool v${VER} (Beta)" >> "$GITHUB_OUTPUT"
+            echo "bundle_args=--bundles nsis" >> "$GITHUB_OUTPUT"
+          else
+            echo "release_name=HappyTool v${VER}" >> "$GITHUB_OUTPUT"
+            echo "bundle_args=" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Generate Release Notes
         id: release_notes
+        shell: bash
         env:
           RELEASE_VERSION: ${{ needs.check-version.outputs.version }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          CUSTOM_NOTES: ${{ inputs.release_notes || github.event.inputs.release_notes }}
         run: node .github/scripts/generate-release-notes.mjs
 
-      - name: Build Tauri Desktop (.exe / .msi)
+      - name: Build Tauri Desktop Installer
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: v${{ needs.check-version.outputs.version }}
-          releaseName: 'HappyTool v${{ needs.check-version.outputs.version }}'
+          releaseName: ${{ steps.release_meta.outputs.release_name }}
           releaseBody: ${{ steps.release_notes.outputs.body }}
           releaseDraft: false
-          prerelease: false
+          prerelease: ${{ needs.check-version.outputs.is_prerelease == 'true' }}
+          args: ${{ steps.release_meta.outputs.bundle_args }}
+
+      - name: Generate & Upload Stable latest.json Manifest
+        if: needs.check-version.outputs.is_prerelease != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_NOTES_BODY: ${{ steps.release_notes.outputs.body }}
+        run: |
+          VER="${{ needs.check-version.outputs.version }}"
+          gh release view "v${VER}" --json assets > release-assets.json || true
+          node scripts/generate-latest-manifest.mjs \
+            --version="${VER}" \
+            --repo="${{ github.repository }}" \
+            --assets-json="release-assets.json" \
+            --bundle-dir="src-tauri/target/release/bundle" \
+            --prerelease=false \
+            --out="latest.json"
+          rm -f release-assets.json
+          gh release upload "v${VER}" latest.json --clobber
+
+      - name: Generate & Upload Rate-Limit-Free Beta Manifest (beta-channel/beta.json)
+        if: needs.check-version.outputs.is_prerelease == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_NOTES_BODY: ${{ steps.release_notes.outputs.body }}
+        run: |
+          VER="${{ needs.check-version.outputs.version }}"
+          gh release view "v${VER}" --json assets > release-assets.json || true
+          node scripts/generate-latest-manifest.mjs \
+            --version="${VER}" \
+            --repo="${{ github.repository }}" \
+            --assets-json="release-assets.json" \
+            --bundle-dir="src-tauri/target/release/bundle" \
+            --prerelease=true \
+            --out="beta.json"
+          rm -f release-assets.json
+          gh release upload "v${VER}" beta.json --clobber
+          if ! gh release view beta-channel >/dev/null 2>&1; then
+            gh release create beta-channel \
+              --prerelease \
+              --title "HappyTool Beta Channel Feed" \
+              --notes "Rolling rate-limit-free Beta update manifest pointer. Managed automatically by CI." \
+              --target "${{ github.sha }}"
+          fi
+          gh release upload beta-channel beta.json --clobber

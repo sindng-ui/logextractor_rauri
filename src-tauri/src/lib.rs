@@ -236,6 +236,7 @@ pub fn run() {
             stream_ssh::ssh_disconnect,
             updater::get_app_version,
             updater::check_app_update,
+            updater::check_stable_rollback,
             updater::download_and_install_update,
             updater::cancel_app_update,
         ])

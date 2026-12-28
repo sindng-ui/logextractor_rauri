@@ -86,7 +86,8 @@ interface ElectronAPI {
 
     // --- App Updater ---
     getAppVersion?: () => Promise<string>;
-    checkAppUpdate?: (etag?: string | null) => Promise<AppUpdateCheckResult>;
+    checkAppUpdate?: (etag?: string | null, channel?: AppUpdateChannel) => Promise<AppUpdateCheckResult>;
+    checkStableRollback?: () => Promise<AppUpdateCheckResult>;
     downloadAndInstallUpdate?: (args: {
         downloadUrl: string;
         assetName: string;
@@ -95,6 +96,8 @@ interface ElectronAPI {
     cancelAppUpdate?: () => Promise<void>;
     onUpdateDownloadProgress?: (callback: (progress: AppUpdateDownloadProgress) => void) => () => void;
 }
+
+type AppUpdateChannel = 'stable' | 'beta';
 
 interface AppUpdateCheckResult {
     status: 'available' | 'up_to_date' | 'not_modified';
@@ -110,6 +113,9 @@ interface AppUpdateCheckResult {
     assetSize?: number | null;
     etag?: string | null;
     isDevMode: boolean;
+    isPrerelease?: boolean;
+    channel?: AppUpdateChannel;
+    isRollback?: boolean;
 }
 
 interface AppUpdateDownloadProgress {

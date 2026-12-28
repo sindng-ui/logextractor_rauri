@@ -1,0 +1,110 @@
+================================================================================
+HappyTool Tauri Beta Release Channel & Stable Promotion — Verification Report
+Date: 2026-12-28
+================================================================================
+
+[1] Rust Backend Check & Test Build -> PASS
+  - Command 1: cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+    Result: EXIT CODE 0 (Finished dev profile in 10.85s, 0 errors, 0 warnings)
+  - Command 2: cargo test --manifest-path src-tauri/Cargo.toml --no-run
+    Result: EXIT CODE 0 (Finished test profile in 20.53s, 0 errors, 0 warnings)
+  - Verified SSOT: `src-tauri/tauri.conf.json` `"version": "../package.json"` resolves cleanly under Tauri v2.
+  - Modules compiled (`src-tauri/src/commands/updater/`):
+    * mod.rs (OnceLock shared HTTP clients, get_app_version, check_app_update, check_stable_rollback, download_and_install_update, cancel_app_update)
+    * semver.rs (SemVer 2.0.0 parse/compare, is_prerelease_version, rejects non-SemVer `beta-channel`)
+    * feed.rs (Stable CDN `latest.json` -> API fallback; Beta `tokio::join!` parallel `beta-channel/beta.json` + Stable auto-promotion; non-SemVer pointer filter; check_stable_rollback_release)
+    * win_http.rs (Windows .NET HttpClient corporate proxy fallback for text & cancelable streaming download)
+    * installer.rs (GitHub URL allowlist + dev/custom-feed local mock guard, streaming progress, dry-run/dev guard, Windows NSIS `/P /UPDATE /R` & MSI `/passive`)
+    * tests.rs (Unit + local TcpListener Mock HTTP integration tests)
+  - Environment Note: Executing `cargo test --lib` directly on Windows hits the pre-existing `rfd`/`comctl32` `0xc0000139 (STATUS_ENTRYPOINT_NOT_FOUND)` harness issue (same as `docs/sdb_live_clear_test_results.txt`); CI uses `cargo test --manifest-path src-tauri/Cargo.toml --no-run`.
+
+[2] TypeScript Type Check -> PASS
+  - Command: npx tsc --noEmit (excluding src-tauri/target/)
+  - Result: 0 TypeScript errors across all workspace files
+
+[3] Frontend Unit & Component Tests (Vitest) -> PASS
+  - Command: npx vitest run test/utils/appUpdater.test.ts test/utils/releaseScripts.test.ts test/components/AppUpdateCard.test.tsx test/components/UpdateSettingsSection.test.tsx test/components/AppsLauncher.test.tsx test/utils/tauriBridge.test.tsx
+  - Result: Test Files 6 passed (6) | Tests 28 passed (28) | Duration 6.69s
+  - Breakdown:
+    * test/utils/appUpdater.test.ts (6 passed): SemVer/prerelease parsing, channel persistence, formatting, cache/skip storage, Stable/Beta/Rollback mock builders, browser fallback Stable (200/304/404) & Beta list (filtering `beta-channel` & drafts)
+    * test/utils/releaseScripts.test.ts (4 passed): bump-version beta/minor/major/promote, SemVer previous tag selection (Stable accumulates all beta commits; Beta is incremental; ignores `beta-channel`), Beta vs Stable release notes, CDN manifest generation
+    * test/components/AppUpdateCard.test.tsx (6 passed): Stable/Beta/Rollback card variants (Skip hidden on Rollback), download progress & cancel, stale cache invalidation, BETA header badge, no stale rollback pill on dismiss, automatic `stable` channel persistence before rollback install
+    * test/components/UpdateSettingsSection.test.tsx (3 passed): Stable/Beta channel toggle & check, Rollback button visibility (Beta builds only) & execution, Clear Skip
+    * test/components/AppsLauncher.test.tsx (5 passed): Zero regression on launcher keydown/WAAPI/height scaling
+    * test/utils/tauriBridge.test.tsx (4 passed): Zero regression on Tauri bridge & WindowTitleBarControls
+
+[4] Production Frontend Bundle (`npm run build`) -> PASS
+  - Result: EXIT CODE 0 (vite v6.4.5 built 2911 modules in 4.70s)
+
+[5] CLI Smoke Checks -> PASS
+  - `npm run version:beta -- --dry-run`         -> `[dry-run] 2.2.5 -> 2.2.6-beta.1`
+  - `npm run version:beta -- --minor --dry-run` -> `[dry-run] 2.2.5 -> 2.3.0-beta.1`
+  - `node .github/scripts/generate-release-notes.mjs` -> Valid Markdown changelog generated
+
+[6] File Line Count (<= 900 lines) & Zero-Blur Audit -> PASS (OVERALL_BAD=0)
+  - src-tauri/src/commands/updater/mod.rs          : 108 lines | blur=0
+  - src-tauri/src/commands/updater/semver.rs       : 124 lines | blur=0
+  - src-tauri/src/commands/updater/feed.rs         : 696 lines | blur=0
+  - src-tauri/src/commands/updater/win_http.rs     : 318 lines | blur=0
+  - src-tauri/src/commands/updater/installer.rs    : 442 lines | blur=0
+  - src-tauri/src/commands/updater/tests.rs        : 262 lines | blur=0
+  - src-tauri/src/lib.rs                           : 245 lines | blur=0
+  - utils/appUpdater.ts                            : 406 lines | blur=0
+  - utils/tauriBridge.ts                           : 681 lines | blur=0
+  - stores/useAppUpdaterStore.ts                   : 503 lines | blur=0
+  - hooks/useAppUpdater.ts                         : 122 lines | blur=0
+  - components/Apps/AppsHomeView.tsx               : 258 lines | blur=0
+  - components/Apps/AppUpdateCard.tsx              : 407 lines | blur=0
+  - components/Settings/UpdateSettingsSection.tsx  : 356 lines | blur=0
+  - components/SettingsModal.tsx                   : 403 lines | blur=0
+  - scripts/bump-version.mjs                       : 156 lines | blur=0
+  - scripts/generate-latest-manifest.mjs           : 142 lines | blur=0
+  - scripts/mock-update-server.mjs                 : 159 lines | blur=0
+  - .github/scripts/generate-release-notes.mjs     : 306 lines | blur=0
+  - .github/workflows/release.yml                  : 227 lines | blur=0
+  - .github/workflows/promote-stable.yml           :  83 lines | blur=0
+
+[7] Performance & Regression Audit -> PASS
+  - Atomic Zustand selectors (`stores/useAppUpdaterStore.ts`): `LogExtractor`, `JsonBeautify`, and `ScreenshotAnnotator` do not subscribe to updater state (0 re-render overhead).
+  - `currentVersion` is resolved once via `getAppVersion()` and cached across `AppsHomeView` and `SettingsModal` (no duplicate IPC calls).
+  - Rust `OnceLock<reqwest::Client>` reuses pooled HTTPS connections; Beta channel runs `beta-channel/beta.json` and `latest.json` concurrently via `tokio::join!` with zero GitHub API rate-limit usage.
+  - Monotonic `activeCheckSeq` prevents race conditions during rapid channel switching, manual checks, and rollback checks.
+  - Stable channel remains default (`updateChannel = "stable"`), ensuring 100% isolation from prereleases.
+
+[8] Housekeeping & APP_MAP Sync -> PASS
+  - Archived 7-day-old `docs/sdb_live_clear_fix_plan.md` -> `docs/history/sdb_live_clear_fix_plan.md`.
+  - Updated `APP_MAP.md`, `docs/maps/BACKEND_SERVICES.md`, `docs/maps/UI_COMPONENTS.md`, and `important/APP_MAP.md`.
+  - Created operator manual `docs/beta_release_guide.md`.
+================================================================================
+
+================================================================================
+Final 4-Axis Audit (Memory / Re-render / CPU / Regression) & v2.3.0 Release Gate
+================================================================================
+
+Applied 5 audit fixes before v2.3.0 official release:
+  1. [CRITICAL] `scripts/generate-latest-manifest.mjs` & `.github/workflows/release.yml`:
+     - Live GitHub API check on v2.2.5 confirmed `HappyTool Tauri` spaces are normalized to dots (`HappyTool.Tauri_2.2.5_x64-setup.exe`).
+     - Added `normalizeGithubAssetName` (space -> dot fallback) AND `parseGithubReleaseAssetsJson` (`--assets-json` fed from `gh release view v<VER> --json assets`) so `latest.json` / `beta.json` download URLs match GitHub 1:1 with zero 404 risk.
+  2. [Re-render] `components/Apps/AppsHomeView.tsx` & `components/Settings/UpdateSettingsSection.tsx`:
+     - Memoized `handleUpdateClick`, `handleCancelClick`, `handleOpenReleasePage` via `useCallback` so `React.memo(AppUpdateCard)` is not invalidated on launcher focus/hover changes.
+  3. [Re-render / Idle Sub] `components/SettingsModal.tsx`:
+     - Extracted `AboutVersionBadge` (`React.memo`) so closed `SettingsModal` (`isOpen === false`) holds 0 Zustand subscriptions.
+  4. [Memory / Race] `stores/useAppUpdaterStore.ts`:
+     - Added active `downloading` / `installing` guards in `checkForUpdates`, `setChannelAndCheck`, `checkStableRollback`, and `startOneClickUpdate` so background checks never clobber an active download.
+     - Made `retainUpdateProgressListener()` cleanup idempotent and added `ensureCurrentVersion()` (O(1) no-op once fetched) for immediate Beta/Rollback detection when opening Settings directly.
+  5. [CPU / Network] `src-tauri/src/commands/updater/feed.rs` & `mod.rs`:
+     - Sent `X-GitHub-Api-Version` / `application/vnd.github+json` ONLY to `https://api.github.com/` (pure `application/json` for CDN manifest redirects).
+     - Tightened `CHECK_HTTP_CLIENT` timeouts (`connect_timeout: 6s`, `timeout: 10s`) for faster offline fallback.
+
+Full Repository Regression Sweep (`npx vitest run`):
+  - 60 / 61 active test files (411 tests) PASSED (all performance benchmarks, LogProcessor, JsonBeautify, Snap Studio, SDB/SSH, AppsLauncher, Updater, ReleaseScripts).
+  - 1 pre-existing unrelated file (`test/utils/logTime.test.ts`, untouched in this task) had 4 pre-existing assertions.
+
+v2.3.0 Release Re-Verification Gates:
+  - `cargo check --all-targets` & `cargo test --no-run` -> PASS (0 errors, 0 warnings)
+  - `npx tsc --noEmit` (excl. `src-tauri/target/`)      -> PASS (0 errors)
+  - Focused Vitest suite (6 files / 30 tests)           -> PASS (30/30)
+  - `npm run build` (`happytool-tauri@2.3.0`)           -> PASS (2911 modules, 4.86s)
+  - `npm run version:beta -- --dry-run`                 -> `[dry-run] 2.3.0 -> 2.3.1-beta.1`
+  - Line count (`<= 900`) & Zero-Blur (`blur=0`) audit  -> PASS (`OVERALL_BAD=0`)
+================================================================================

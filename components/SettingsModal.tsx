@@ -2,6 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { X, Moon, Sun, Keyboard, Info, Type, RotateCcw, BookOpen, Terminal, ExternalLink, Copy, Folder } from 'lucide-react';
 import { useToast } from '../contexts/ToastContext';
 import { useHappyTool } from '../contexts/HappyToolContext';
+import { UpdateSettingsSection } from './Settings/UpdateSettingsSection';
+import { useAppUpdaterStore } from '../stores/useAppUpdaterStore';
+import { isPrereleaseVersion } from '../utils/appUpdater';
 
 interface SettingsModalProps {
     isOpen: boolean;
@@ -10,6 +13,30 @@ interface SettingsModalProps {
     enabledPlugins?: string[];
     setEnabledPlugins?: (plugins: string[]) => void;
 }
+
+const AboutVersionBadge: React.FC = React.memo(() => {
+    const appVersion = useAppUpdaterStore((s) => s.currentVersion);
+    const ensureCurrentVersion = useAppUpdaterStore((s) => s.ensureCurrentVersion);
+    const isBetaBuild = isPrereleaseVersion(appVersion);
+
+    useEffect(() => {
+        void ensureCurrentVersion();
+    }, [ensureCurrentVersion]);
+
+    return (
+        <div className="mt-2 inline-flex items-center gap-2">
+            <p className="text-slate-500 dark:text-slate-400 font-mono text-sm bg-slate-100 dark:bg-slate-800/50 inline-block px-3 py-1 rounded-full border border-slate-200 dark:border-white/5">
+                v{appVersion || __APP_VERSION__}
+            </p>
+            {isBetaBuild && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-[11px] font-mono font-bold uppercase text-amber-300">
+                    BETA
+                </span>
+            )}
+        </div>
+    );
+});
+AboutVersionBadge.displayName = 'AboutVersionBadge';
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose }) => {
     const { addToast } = useToast();
@@ -137,6 +164,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                                     </div>
                                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 ml-1">Use Ctrl + +/- to zoom quickly.</p>
                                 </div>
+
+                                <UpdateSettingsSection />
                             </div>
                         )}
 
@@ -331,7 +360,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                                 </div>
                                 <div>
                                     <h1 className="text-4xl font-black bg-clip-text text-transparent bg-gradient-to-r from-indigo-500 via-purple-500 to-indigo-500 animate-gradient-x">HappyTool Light</h1>
-                                    <p className="text-slate-500 dark:text-slate-400 font-mono mt-2 text-sm bg-slate-100 dark:bg-slate-800/50 inline-block px-3 py-1 rounded-full border border-slate-200 dark:border-white/5">v{__APP_VERSION__}</p>
+                                    <AboutVersionBadge />
                                 </div>
                                 <div className="p-8 bg-white dark:bg-slate-800/30 rounded-3xl border border-slate-200 dark:border-white/5 text-sm leading-relaxed max-w-sm mx-auto shadow-xl">
                                     <p className="text-slate-600 dark:text-slate-300 font-medium">

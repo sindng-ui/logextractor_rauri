@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   ChevronDown,
   ExternalLink,
+  FlaskConical,
+  History,
   Loader2,
   RefreshCw,
   Sparkles,
@@ -29,8 +31,9 @@ interface AppUpdateCardProps {
 }
 
 /**
- * Zero-Blur Update Spotlight Card rendered beneath AppsLauncherPanel on AppsHomeView.
- * Uses GPU-only transform/opacity transitions and matches the Dock-Rail Hybrid surface.
+ * Zero-Blur Update Spotlight Card rendered beneath AppsLauncherPanel on AppsHomeView
+ * and inline inside SettingsModal's UpdateSettingsSection.
+ * Supports Stable releases, Beta prereleases, and Stable rollback downgrades.
  */
 const AppUpdateCard: React.FC<AppUpdateCardProps> = ({
   state,
@@ -53,6 +56,9 @@ const AppUpdateCard: React.FC<AppUpdateCardProps> = ({
     [state.publishedAt]
   );
 
+  const isRollback = Boolean(state.isRollback);
+  const isBeta = Boolean(state.isPrerelease && !isRollback);
+
   const isVisible =
     (state.status === 'available' && !state.isDismissed) ||
     state.status === 'downloading' ||
@@ -68,6 +74,38 @@ const AppUpdateCard: React.FC<AppUpdateCardProps> = ({
       ? `${formatBytes(state.progress.speedBps)}/s`
       : '';
 
+  const hairlineClass = isRollback
+    ? 'from-emerald-500 via-teal-400 to-cyan-400'
+    : isBeta
+    ? 'from-amber-500 via-orange-400 to-fuchsia-400'
+    : 'from-indigo-500 via-cyan-400 to-emerald-400';
+
+  const cardGlow = isRollback
+    ? 'rgba(16, 185, 129, 0.14)'
+    : isBeta
+    ? 'rgba(245, 158, 11, 0.14)'
+    : 'rgba(56, 189, 248, 0.14)';
+
+  const headerTitle = isRollback
+    ? 'Rollback to Stable'
+    : isBeta
+    ? 'Beta Update Available'
+    : 'Update Available';
+
+  const primaryCtaLabel = !state.downloadUrl
+    ? 'Download'
+    : isRollback
+    ? 'Install Stable'
+    : isBeta
+    ? 'Update to Beta'
+    : 'Update Now';
+
+  const downloadingLabel = isRollback
+    ? `Downloading Stable v${state.latestVersion}`
+    : isBeta
+    ? `Downloading Beta v${state.latestVersion}`
+    : `Downloading HappyTool v${state.latestVersion}`;
+
   return (
     <AnimatePresence>
       {isVisible && (
@@ -79,14 +117,13 @@ const AppUpdateCard: React.FC<AppUpdateCardProps> = ({
           transition={{ type: 'spring', stiffness: 420, damping: 32, mass: 0.68 }}
           style={{
             willChange: 'transform, opacity',
-            backgroundImage:
-              'radial-gradient(circle at 90% 18%, rgba(56, 189, 248, 0.14), transparent 58%), radial-gradient(rgba(148, 163, 184, 0.06) 1px, transparent 1px)',
+            backgroundImage: `radial-gradient(circle at 90% 18%, ${cardGlow}, transparent 58%), radial-gradient(rgba(148, 163, 184, 0.06) 1px, transparent 1px)`,
             backgroundSize: '100% 100%, 16px 16px',
           }}
           className="relative w-full max-w-[560px] rounded-2xl bg-[#0b1120] border border-slate-700/80 shadow-[0_22px_56px_rgba(2,6,23,0.88)] overflow-hidden"
         >
           {/* Top Gradient Hairline + Static Glass Specular Rim (Zero-Blur) */}
-          <div className="h-[2px] w-full bg-gradient-to-r from-indigo-500 via-cyan-400 to-emerald-400" />
+          <div className={`h-[2px] w-full bg-gradient-to-r ${hairlineClass}`} />
           <div className="h-px w-full bg-gradient-to-r from-white/[0.04] via-white/[0.14] to-white/[0.03] pointer-events-none" />
 
           <div className="px-4 py-3.5">
@@ -102,7 +139,7 @@ const AppUpdateCard: React.FC<AppUpdateCardProps> = ({
                         <span className="text-xs font-semibold text-slate-100 truncate">
                           {state.status === 'installing'
                             ? 'Installing & Restarting...'
-                            : `Downloading HappyTool v${state.latestVersion}`}
+                            : downloadingLabel}
                         </span>
                         <span className="text-[11px] font-mono text-cyan-300 shrink-0">
                           {percent.toFixed(0)}%
@@ -130,7 +167,7 @@ const AppUpdateCard: React.FC<AppUpdateCardProps> = ({
                 {/* Progress Track */}
                 <div className="w-full h-1.5 rounded-full bg-slate-900 border border-slate-800 overflow-hidden">
                   <div
-                    className="h-full bg-gradient-to-r from-indigo-500 via-cyan-400 to-emerald-400 transition-[width] duration-150 ease-out"
+                    className={`h-full bg-gradient-to-r ${hairlineClass} transition-[width] duration-150 ease-out`}
                     style={{ width: `${state.status === 'installing' ? 100 : percent}%` }}
                   />
                 </div>
@@ -169,9 +206,7 @@ const AppUpdateCard: React.FC<AppUpdateCardProps> = ({
                     <AlertCircle size={16} />
                   </div>
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-rose-200">
-                      Update Failed
-                    </div>
+                    <div className="text-xs font-semibold text-rose-200">Update Failed</div>
                     <p className="text-[11px] text-slate-400 truncate" title={state.error ?? ''}>
                       {state.error || 'Unable to complete update.'}
                     </p>
@@ -209,17 +244,41 @@ const AppUpdateCard: React.FC<AppUpdateCardProps> = ({
                 {/* Available Update Header Row */}
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500/25 to-cyan-500/20 border border-cyan-400/30 text-cyan-300 flex items-center justify-center shrink-0">
-                      <Sparkles size={16} />
+                    <div
+                      className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
+                        isRollback
+                          ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
+                          : isBeta
+                          ? 'bg-amber-500/15 border-amber-400/35 text-amber-300'
+                          : 'bg-gradient-to-br from-indigo-500/25 to-cyan-500/20 border-cyan-400/30 text-cyan-300'
+                      }`}
+                    >
+                      {isRollback ? (
+                        <History size={16} />
+                      ) : isBeta ? (
+                        <FlaskConical size={16} />
+                      ) : (
+                        <Sparkles size={16} />
+                      )}
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-[13px] font-bold text-slate-100 tracking-tight">
-                          Update Available
+                          {headerTitle}
                         </span>
                         <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/30 text-[10.5px] font-mono text-emerald-300 leading-none">
                           v{state.currentVersion} → v{state.latestVersion}
                         </span>
+                        {isBeta && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/35 text-[10px] font-mono font-bold uppercase tracking-wider text-amber-300 leading-none">
+                            BETA
+                          </span>
+                        )}
+                        {isRollback && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/35 text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-300 leading-none">
+                            STABLE
+                          </span>
+                        )}
                         {state.assetSize ? (
                           <span className="text-[10.5px] font-mono text-slate-400">
                             {formatBytes(state.assetSize)}
@@ -232,8 +291,12 @@ const AppUpdateCard: React.FC<AppUpdateCardProps> = ({
                         ) : null}
                       </div>
                       <p className="mt-0.5 text-[11.5px] text-slate-400 truncate">
-                        {state.releaseName ||
-                          `HappyTool v${state.latestVersion} is ready to install`}
+                        {isRollback
+                          ? 'Reverts to latest Stable and switches update channel to Stable'
+                          : isBeta
+                          ? 'Beta prerelease · Auto-upgrades when Stable releases'
+                          : state.releaseName ||
+                            `HappyTool v${state.latestVersion} is ready to install`}
                       </p>
                     </div>
                   </div>
@@ -243,10 +306,16 @@ const AppUpdateCard: React.FC<AppUpdateCardProps> = ({
                     <button
                       type="button"
                       onClick={onUpdateClick}
-                      className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-indigo-500 to-cyan-500 hover:from-indigo-400 hover:to-cyan-400 text-white text-xs font-semibold shadow-[0_6px_18px_rgba(56,189,248,0.28)] flex items-center gap-1.5 transition-all active:scale-95"
+                      className={`px-3.5 py-2 rounded-xl text-white text-xs font-semibold flex items-center gap-1.5 transition-all active:scale-95 ${
+                        isRollback
+                          ? 'bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 shadow-[0_6px_18px_rgba(16,185,129,0.28)]'
+                          : isBeta
+                          ? 'bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 shadow-[0_6px_18px_rgba(245,158,11,0.28)]'
+                          : 'bg-gradient-to-r from-indigo-500 to-cyan-500 hover:from-indigo-400 hover:to-cyan-400 shadow-[0_6px_18px_rgba(56,189,248,0.28)]'
+                      }`}
                     >
                       <ArrowDownToLine size={14} />
-                      <span>{state.downloadUrl ? 'Update Now' : 'Download'}</span>
+                      <span>{primaryCtaLabel}</span>
                     </button>
                     <button
                       type="button"
@@ -285,7 +354,7 @@ const AppUpdateCard: React.FC<AppUpdateCardProps> = ({
                   </div>
 
                   <div className="flex items-center gap-3">
-                    {state.latestVersion && (
+                    {!isRollback && state.latestVersion && (
                       <button
                         type="button"
                         onClick={() => onSkipVersionClick(state.latestVersion!)}

@@ -5,12 +5,17 @@ import { FileText } from 'lucide-react';
 import AppUpdateCard from '../../components/Apps/AppUpdateCard';
 import AppsHomeView from '../../components/Apps/AppsHomeView';
 import { AppUpdaterState } from '../../hooks/useAppUpdater';
+import { useAppUpdaterStore } from '../../stores/useAppUpdaterStore';
+import { getUpdateChannel, setUpdateChannel } from '../../utils/appUpdater';
 import { AppLauncherEntry } from '../../plugins/appsRegistry';
 
 const createBaseUpdaterState = (overrides?: Partial<AppUpdaterState>): AppUpdaterState => ({
   status: 'available',
+  channel: 'stable',
   currentVersion: '2.2.2',
   latestVersion: '2.2.3',
+  isPrerelease: false,
+  isRollback: false,
   releaseName: 'HappyTool v2.2.3',
   releaseNotes: '- Faster Rust log filtering\n- One-click GitHub auto update',
   publishedAt: '2026-11-23T00:00:00Z',
@@ -24,6 +29,7 @@ const createBaseUpdaterState = (overrides?: Partial<AppUpdaterState>): AppUpdate
   isDevMode: false,
   isDismissed: false,
   skippedVersion: null,
+  isCheckingRollback: false,
   ...overrides,
 });
 
@@ -54,12 +60,14 @@ const createMockApps = (): AppLauncherEntry[] => [
 describe('AppUpdateCard & AppsHomeView Updater Integration', () => {
   beforeEach(() => {
     localStorage.clear();
+    useAppUpdaterStore.getState().resetState();
     vi.clearAllMocks();
     delete (window as any).electronAPI;
   });
 
   afterEach(() => {
     cleanup();
+    useAppUpdaterStore.getState().resetState();
     delete (window as any).electronAPI;
     vi.restoreAllMocks();
   });
@@ -98,6 +106,55 @@ describe('AppUpdateCard & AppsHomeView Updater Integration', () => {
 
     fireEvent.click(getByLabelText('Dismiss update notification'));
     expect(onDismissClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders Beta prerelease and Stable Rollback card variants accurately', () => {
+    const { getByText, queryByText, rerender } = render(
+      <AppUpdateCard
+        state={createBaseUpdaterState({
+          channel: 'beta',
+          currentVersion: '2.2.5',
+          latestVersion: '2.2.6-beta.1',
+          isPrerelease: true,
+          isRollback: false,
+        })}
+        onUpdateClick={vi.fn()}
+        onCancelClick={vi.fn()}
+        onRetryClick={vi.fn()}
+        onDismissClick={vi.fn()}
+        onSkipVersionClick={vi.fn()}
+        onOpenReleasePage={vi.fn()}
+      />
+    );
+
+    expect(getByText('Beta Update Available')).toBeTruthy();
+    expect(getByText('BETA')).toBeTruthy();
+    expect(getByText('Update to Beta')).toBeTruthy();
+    expect(getByText('Skip v2.2.6-beta.1')).toBeTruthy();
+
+    rerender(
+      <AppUpdateCard
+        state={createBaseUpdaterState({
+          channel: 'beta',
+          currentVersion: '2.2.6-beta.1',
+          latestVersion: '2.2.5',
+          isPrerelease: false,
+          isRollback: true,
+        })}
+        onUpdateClick={vi.fn()}
+        onCancelClick={vi.fn()}
+        onRetryClick={vi.fn()}
+        onDismissClick={vi.fn()}
+        onSkipVersionClick={vi.fn()}
+        onOpenReleasePage={vi.fn()}
+      />
+    );
+
+    expect(getByText('Rollback to Stable')).toBeTruthy();
+    expect(getByText('STABLE')).toBeTruthy();
+    expect(getByText('Install Stable')).toBeTruthy();
+    // Skip button is hidden for Rollback mode
+    expect(queryByText(/Skip v/)).toBeNull();
   });
 
   it('renders downloading progress and error recovery states accurately', () => {
@@ -170,6 +227,9 @@ describe('AppUpdateCard & AppsHomeView Updater Integration', () => {
       assetSize: 20_000_000,
       etag: '"v224"',
       isDevMode: false,
+      isPrerelease: false,
+      channel: 'stable',
+      isRollback: false,
     });
 
     const downloadAndInstallUpdate = vi.fn().mockImplementation(
@@ -243,6 +303,7 @@ describe('AppUpdateCard & AppsHomeView Updater Integration', () => {
       JSON.stringify({
         checkedAt: Date.now() - 1000 * 60 * 60, // expired TTL, has stale etag
         etag: '"stale-etag"',
+        channel: 'stable',
         result: {
           status: 'up_to_date',
           hasUpdate: false,
@@ -266,6 +327,9 @@ describe('AppUpdateCard & AppsHomeView Updater Integration', () => {
       assetSize: 15_000_000,
       etag: '"fresh-etag"',
       isDevMode: true,
+      isPrerelease: false,
+      channel: 'stable',
+      isRollback: false,
     });
 
     (window as any).electronAPI = {
@@ -283,9 +347,116 @@ describe('AppUpdateCard & AppsHomeView Updater Integration', () => {
     );
 
     await waitFor(() => {
-      expect(checkAppUpdate).toHaveBeenCalledWith(null);
+      expect(checkAppUpdate).toHaveBeenCalledWith(null, 'stable');
       expect(getByText('v1.0.0')).toBeTruthy();
       expect(getByText('v1.0.0 → v2.2.2')).toBeTruthy();
     });
+  });
+
+  it('shows BETA badge on prerelease builds, persists stable channel on rollback install, and hides stale rollback pill on dismiss', async () => {
+    setUpdateChannel('beta');
+    useAppUpdaterStore.getState().resetState();
+
+    const downloadAndInstallUpdate = vi.fn().mockResolvedValue({
+      status: 'dev_downloaded',
+      installerPath: 'C:\\Temp\\HappyTool_2.2.5-setup.exe',
+    });
+
+    (window as any).electronAPI = {
+      getAppVersion: vi.fn().mockResolvedValue('2.2.6-beta.1'),
+      checkAppUpdate: vi.fn().mockResolvedValue({
+        status: 'up_to_date',
+        hasUpdate: false,
+        currentVersion: '2.2.6-beta.1',
+        latestVersion: '2.2.6-beta.1',
+        isDevMode: true,
+        isPrerelease: true,
+        channel: 'beta',
+        isRollback: false,
+      }),
+      checkStableRollback: vi.fn().mockResolvedValue({
+        status: 'available',
+        hasUpdate: true,
+        currentVersion: '2.2.6-beta.1',
+        latestVersion: '2.2.5',
+        releaseName: 'HappyTool v2.2.5',
+        releaseNotes: '- Stable build',
+        htmlUrl: 'https://github.com/sindng-ui/logextractor_rauri/releases/tag/v2.2.5',
+        downloadUrl: 'https://github.com/sindng-ui/logextractor_rauri/releases/download/v2.2.5/setup.exe',
+        assetName: 'HappyTool Tauri_2.2.5_x64-setup.exe',
+        assetSize: 15_000_000,
+        isDevMode: true,
+        isPrerelease: false,
+        channel: 'stable',
+        isRollback: true,
+      }),
+      downloadAndInstallUpdate,
+      onUpdateDownloadProgress: vi.fn(() => () => {}),
+    };
+
+    const { getByTestId, getByText, queryByText, getByLabelText } = render(
+      <AppsHomeView
+        apps={createMockApps()}
+        onSelectApp={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(getByTestId('apps-home-beta-badge')).toBeTruthy();
+      expect(getByText('Beta Channel')).toBeTruthy();
+    });
+
+    await act(async () => {
+      await useAppUpdaterStore.getState().checkStableRollback();
+    });
+
+    expect(getByText('Rollback to Stable')).toBeTruthy();
+
+    // Dismissing a rollback card must NOT leave a stale "Update v2.2.5" pill in header
+    fireEvent.click(getByLabelText('Dismiss update notification'));
+    expect(queryByText('Update v2.2.5')).toBeNull();
+
+    // Re-open rollback and start install -> must switch stored channel to 'stable' before download
+    await act(async () => {
+      await useAppUpdaterStore.getState().checkStableRollback();
+    });
+    fireEvent.click(getByText('Install Stable'));
+
+    await waitFor(() => {
+      expect(downloadAndInstallUpdate).toHaveBeenCalledTimes(1);
+      expect(getUpdateChannel()).toBe('stable');
+      expect(useAppUpdaterStore.getState().channel).toBe('stable');
+    });
+  });
+
+  it('does not clobber active download state when checkForUpdates is invoked mid-download', async () => {
+    const checkAppUpdate = vi.fn().mockResolvedValue({
+      status: 'up_to_date',
+      hasUpdate: false,
+      currentVersion: '2.3.0',
+      isDevMode: true,
+    });
+    (window as any).electronAPI = { checkAppUpdate };
+
+    useAppUpdaterStore.setState({
+      status: 'downloading',
+      latestVersion: '2.3.1',
+      progress: {
+        downloadedBytes: 5_000_000,
+        totalBytes: 10_000_000,
+        percent: 50,
+        speedBps: 2_000_000,
+        stage: 'downloading',
+      },
+    });
+
+    await act(async () => {
+      await useAppUpdaterStore.getState().checkForUpdates(true);
+    });
+
+    expect(checkAppUpdate).not.toHaveBeenCalled();
+    expect(useAppUpdaterStore.getState().status).toBe('downloading');
+    expect(useAppUpdaterStore.getState().progress?.percent).toBe(50);
   });
 });

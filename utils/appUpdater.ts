@@ -2,14 +2,17 @@ export const GITHUB_REPO_OWNER = 'sindng-ui';
 export const GITHUB_REPO_NAME = 'logextractor_rauri';
 export const GITHUB_RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/releases`;
 const GITHUB_LATEST_API_URL = `https://api.github.com/repos/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/releases/latest`;
+const GITHUB_RELEASES_LIST_API_URL = `https://api.github.com/repos/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/releases?per_page=10`;
 
 export const UPDATE_CACHE_KEY = 'happytool_update_cache_v1';
 export const SKIPPED_VERSION_KEY = 'happytool_skipped_update_version_v1';
+export const UPDATE_CHANNEL_KEY = 'happytool_update_channel_v1';
 export const UPDATE_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
 
 export interface CachedUpdateInfo {
   checkedAt: number;
   etag?: string | null;
+  channel?: AppUpdateChannel;
   result: AppUpdateCheckResult;
 }
 
@@ -22,16 +25,19 @@ interface ParsedSemVer {
 
 export function parseSemVer(raw: string): ParsedSemVer | null {
   const trimmed = raw.trim().replace(/^[vV]/, '');
+  if (!trimmed) return null;
   const withoutBuild = trimmed.split('+')[0] ?? '';
   const dashIdx = withoutBuild.indexOf('-');
   const core = dashIdx >= 0 ? withoutBuild.slice(0, dashIdx) : withoutBuild;
   const preStr = dashIdx >= 0 ? withoutBuild.slice(dashIdx + 1) : '';
 
   const parts = core.split('.');
-  if (parts.length < 1 || parts.length > 3) return null;
+  if (parts.length < 2 || parts.length > 3) return null;
 
   const nums = parts.map((p) => (/^\d+$/.test(p) ? Number(p) : NaN));
   if (nums.some((n) => !Number.isFinite(n))) return null;
+
+  if (dashIdx >= 0 && !preStr.trim()) return null;
 
   const pre = preStr
     ? preStr
@@ -84,9 +90,37 @@ export function isNewerVersion(latest: string, current: string): boolean {
   return compareSemVer(latest, current) > 0;
 }
 
+export function isPrereleaseVersion(raw?: string | null): boolean {
+  if (!raw) return false;
+  const parsed = parseSemVer(raw);
+  return Boolean(parsed && parsed.pre.length > 0);
+}
+
 export function normalizeVersionLabel(version?: string | null): string {
   if (!version) return '';
   return version.trim().replace(/^[vV]/, '');
+}
+
+export function normalizeUpdateChannel(raw: unknown): AppUpdateChannel {
+  return typeof raw === 'string' && raw.trim().toLowerCase() === 'beta'
+    ? 'beta'
+    : 'stable';
+}
+
+export function getUpdateChannel(): AppUpdateChannel {
+  try {
+    return normalizeUpdateChannel(localStorage.getItem(UPDATE_CHANNEL_KEY));
+  } catch {
+    return 'stable';
+  }
+}
+
+export function setUpdateChannel(channel: AppUpdateChannel): void {
+  try {
+    localStorage.setItem(UPDATE_CHANNEL_KEY, normalizeUpdateChannel(channel));
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export function formatBytes(bytes?: number | null): string {
@@ -156,6 +190,14 @@ export function writeUpdateCache(info: CachedUpdateInfo): void {
   }
 }
 
+export function clearUpdateCache(): void {
+  try {
+    localStorage.removeItem(UPDATE_CACHE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 export function getSkippedVersion(): string | null {
   try {
     const val = localStorage.getItem(SKIPPED_VERSION_KEY);
@@ -181,53 +223,77 @@ export function clearSkippedVersion(): void {
   }
 }
 
-/**
- * Browser-only fallback check when running Vite without Tauri runtime.
- */
-export async function checkUpdateViaBrowserFetch(
+export function buildMockUpdateResult(
+  currentVersion = '2.2.5',
+  mode: 'stable' | 'beta' | 'rollback' = 'stable'
+): AppUpdateCheckResult {
+  const normCurrent = normalizeVersionLabel(currentVersion) || '2.2.5';
+  const isRollback = mode === 'rollback';
+  const isBeta = mode === 'beta';
+  const latestVersion = isRollback ? '2.2.5' : isBeta ? '9.9.9-beta.1' : '9.9.9';
+  const assetName = `HappyTool Tauri_${latestVersion}_x64-setup.exe`;
+
+  return {
+    status: 'available',
+    hasUpdate: true,
+    currentVersion: isRollback && !isPrereleaseVersion(normCurrent) ? '2.2.6-beta.1' : normCurrent,
+    latestVersion,
+    releaseName: isRollback
+      ? `HappyTool v${latestVersion} (Stable Rollback Preview)`
+      : isBeta
+      ? `HappyTool v${latestVersion} (Beta Preview)`
+      : `HappyTool v${latestVersion} (Preview)`,
+    releaseNotes: isRollback
+      ? [
+          `## Stable Release v${latestVersion}`,
+          '- Safely reverts from the current Beta prerelease to the latest verified Stable build.',
+          '- Automatically switches your update channel back to Stable.',
+        ].join('\n')
+      : isBeta
+      ? [
+          `## HappyTool v${latestVersion} (Beta)`,
+          '- Beta prerelease preview delivered via rate-limit-free `beta-channel/beta.json`.',
+          '- Automatically upgrades to Stable once the official release is promoted.',
+        ].join('\n')
+      : [
+          `## HappyTool v${latestVersion}`,
+          '- Rate-limit-free GitHub Releases CDN manifest (`latest.json`) with corporate proxy fallback.',
+          '- One-click NSIS silent installer download and relaunch.',
+        ].join('\n'),
+    publishedAt: new Date().toISOString(),
+    htmlUrl: `https://github.com/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/releases/tag/v${latestVersion}`,
+    downloadUrl: `http://127.0.0.1:18420/assets/${encodeURIComponent(assetName)}`,
+    assetName,
+    assetSize: 24 * 1024 * 1024,
+    etag: null,
+    isDevMode: true,
+    isPrerelease: isBeta,
+    channel: isBeta ? 'beta' : 'stable',
+    isRollback,
+  };
+}
+
+interface RawGitHubRelease {
+  tag_name?: string;
+  name?: string;
+  body?: string;
+  html_url?: string;
+  published_at?: string;
+  draft?: boolean;
+  prerelease?: boolean;
+  assets?: { name: string; browser_download_url: string; size: number }[];
+}
+
+function mapRawReleaseToResult(
+  data: RawGitHubRelease,
   currentVersion: string,
-  etag?: string | null
-): Promise<AppUpdateCheckResult> {
-  const headers: Record<string, string> = {
-    Accept: 'application/vnd.github+json',
-  };
-  if (etag) {
-    headers['If-None-Match'] = etag;
-  }
-
-  const res = await fetch(GITHUB_LATEST_API_URL, { headers });
-  if (res.status === 304) {
-    return {
-      status: 'not_modified',
-      hasUpdate: false,
-      currentVersion,
-      etag,
-      isDevMode: true,
-    };
-  }
-  if (res.status === 404) {
-    return {
-      status: 'up_to_date',
-      hasUpdate: false,
-      currentVersion,
-      isDevMode: true,
-    };
-  }
-  if (!res.ok) {
-    throw new Error(`GitHub API returned HTTP ${res.status}`);
-  }
-
-  const data = (await res.json()) as {
-    tag_name?: string;
-    name?: string;
-    body?: string;
-    html_url?: string;
-    published_at?: string;
-    assets?: { name: string; browser_download_url: string; size: number }[];
-  };
-
+  channel: AppUpdateChannel,
+  etag: string | null
+): AppUpdateCheckResult {
   const latestVersion = normalizeVersionLabel(data.tag_name ?? '');
-  const hasUpdate = latestVersion ? isNewerVersion(latestVersion, currentVersion) : false;
+  const isPrerelease = Boolean(data.prerelease) || isPrereleaseVersion(latestVersion);
+  const eligible = channel === 'beta' ? !data.draft : !data.draft && !isPrerelease;
+  const hasUpdate = eligible && Boolean(latestVersion) && isNewerVersion(latestVersion, currentVersion);
   const assets = Array.isArray(data.assets) ? data.assets : [];
   const preferredAsset =
     assets.find((a) => a.name.toLowerCase().endsWith('.exe') && a.name.toLowerCase().includes('setup')) ||
@@ -246,7 +312,95 @@ export async function checkUpdateViaBrowserFetch(
     downloadUrl: preferredAsset?.browser_download_url ?? null,
     assetName: preferredAsset?.name ?? null,
     assetSize: preferredAsset?.size ?? null,
-    etag: res.headers.get('etag'),
+    etag,
     isDevMode: true,
+    isPrerelease,
+    channel,
+    isRollback: false,
   };
+}
+
+/**
+ * Browser-only fallback check when running Vite without Tauri runtime.
+ */
+export async function checkUpdateViaBrowserFetch(
+  currentVersion: string,
+  etag?: string | null,
+  channel: AppUpdateChannel = 'stable'
+): Promise<AppUpdateCheckResult> {
+  const normalizedChannel = normalizeUpdateChannel(channel);
+  const headers: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+  };
+
+  if (normalizedChannel === 'beta') {
+    const res = await fetch(GITHUB_RELEASES_LIST_API_URL, { headers });
+    if (res.status === 404) {
+      return {
+        status: 'up_to_date',
+        hasUpdate: false,
+        currentVersion,
+        isDevMode: true,
+        isPrerelease: false,
+        channel: 'beta',
+        isRollback: false,
+      };
+    }
+    if (!res.ok) {
+      throw new Error(`GitHub API returned HTTP ${res.status}`);
+    }
+    const list = (await res.json()) as RawGitHubRelease[];
+    const valid = (Array.isArray(list) ? list : []).filter(
+      (r) => !r.draft && Boolean(r.tag_name) && parseSemVer(r.tag_name!) !== null
+    );
+    valid.sort((a, b) => compareSemVer(b.tag_name ?? '', a.tag_name ?? ''));
+    const best = valid[0];
+    if (!best) {
+      return {
+        status: 'up_to_date',
+        hasUpdate: false,
+        currentVersion,
+        isDevMode: true,
+        isPrerelease: false,
+        channel: 'beta',
+        isRollback: false,
+      };
+    }
+    return mapRawReleaseToResult(best, currentVersion, 'beta', null);
+  }
+
+  if (etag) {
+    headers['If-None-Match'] = etag;
+  }
+
+  const res = await fetch(GITHUB_LATEST_API_URL, { headers });
+  if (res.status === 304) {
+    return {
+      status: 'not_modified',
+      hasUpdate: false,
+      currentVersion,
+      etag,
+      isDevMode: true,
+      isPrerelease: false,
+      channel: 'stable',
+      isRollback: false,
+    };
+  }
+  if (res.status === 404) {
+    return {
+      status: 'up_to_date',
+      hasUpdate: false,
+      currentVersion,
+      isDevMode: true,
+      isPrerelease: false,
+      channel: 'stable',
+      isRollback: false,
+    };
+  }
+  if (!res.ok) {
+    throw new Error(`GitHub API returned HTTP ${res.status}`);
+  }
+
+  const data = (await res.json()) as RawGitHubRelease;
+  return mapRawReleaseToResult(data, currentVersion, 'stable', res.headers.get('etag'));
 }

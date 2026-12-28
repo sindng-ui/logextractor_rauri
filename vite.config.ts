@@ -1,6 +1,16 @@
+import fs from 'fs';
 import path from 'path';
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
+
+const pkgVersion = (() => {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8'));
+    return String(pkg.version || '').trim();
+  } catch {
+    return '2.2.5';
+  }
+})();
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', '');
@@ -58,7 +68,7 @@ export default defineConfig(({ mode }) => {
     define: {
       'process.env.API_KEY': JSON.stringify(env.GEMINI_API_KEY),
       'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY),
-      '__APP_VERSION__': JSON.stringify(process.env.npm_package_version || '1.5.5'),
+      '__APP_VERSION__': JSON.stringify(process.env.npm_package_version || pkgVersion || '2.2.5'),
     },
     resolve: {
       alias: {

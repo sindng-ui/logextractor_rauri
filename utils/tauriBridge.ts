@@ -1,7 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { checkUpdateViaBrowserFetch } from './appUpdater';
+import {
+    checkUpdateViaBrowserFetch,
+    isPrereleaseVersion,
+    normalizeUpdateChannel,
+    normalizeVersionLabel,
+} from './appUpdater';
 
 const filePathWeakMap = new WeakMap<File, string>();
 const fileSignatureMap = new Map<string, string>();
@@ -593,15 +598,41 @@ export function createTauriElectronAPI() {
             return await invoke<string>('get_app_version');
         },
 
-        checkAppUpdate: async (etag?: string | null): Promise<AppUpdateCheckResult> => {
+        checkAppUpdate: async (
+            etag?: string | null,
+            channel: AppUpdateChannel = 'stable'
+        ): Promise<AppUpdateCheckResult> => {
+            const normChannel = normalizeUpdateChannel(channel);
             if (!isTauriEnvironment()) {
                 const fallbackVer =
-                    typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '2.2.2';
-                return await checkUpdateViaBrowserFetch(fallbackVer, etag);
+                    typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '2.2.5';
+                return await checkUpdateViaBrowserFetch(fallbackVer, etag, normChannel);
             }
             return await invoke<AppUpdateCheckResult>('check_app_update', {
                 etag: etag?.trim() ? etag.trim() : null,
+                channel: normChannel,
             });
+        },
+
+        checkStableRollback: async (): Promise<AppUpdateCheckResult> => {
+            if (!isTauriEnvironment()) {
+                const fallbackVer = normalizeVersionLabel(
+                    typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '2.2.5'
+                );
+                const stableRes = await checkUpdateViaBrowserFetch(fallbackVer, null, 'stable');
+                const latest = normalizeVersionLabel(stableRes.latestVersion);
+                const canRollback =
+                    isPrereleaseVersion(fallbackVer) && Boolean(latest) && latest !== fallbackVer;
+                return {
+                    ...stableRes,
+                    status: canRollback ? 'available' : 'up_to_date',
+                    hasUpdate: canRollback,
+                    isPrerelease: false,
+                    channel: 'stable',
+                    isRollback: true,
+                };
+            }
+            return await invoke<AppUpdateCheckResult>('check_stable_rollback');
         },
 
         downloadAndInstallUpdate: async (args: {

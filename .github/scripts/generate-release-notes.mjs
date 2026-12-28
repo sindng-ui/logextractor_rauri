@@ -1,6 +1,92 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export function normalizeVersion(raw) {
+  return String(raw ?? '')
+    .trim()
+    .replace(/^[vV]/, '')
+    .trim();
+}
+
+function parseSemverForSort(raw) {
+  const norm = normalizeVersion(raw);
+  if (!norm) return null;
+  const withoutBuild = norm.split('+')[0] || '';
+  const dashIdx = withoutBuild.indexOf('-');
+  const coreStr = dashIdx === -1 ? withoutBuild : withoutBuild.slice(0, dashIdx);
+  const preStr = dashIdx === -1 ? '' : withoutBuild.slice(dashIdx + 1);
+  const nums = coreStr.split('.');
+  if (nums.length < 2 || nums.length > 3) return null;
+  const major = Number(nums[0]);
+  const minor = Number(nums[1]);
+  const patch = nums.length === 3 ? Number(nums[2]) : 0;
+  if (![major, minor, patch].every((n) => Number.isInteger(n) && n >= 0)) {
+    return null;
+  }
+  if (dashIdx !== -1 && !preStr.trim()) return null;
+  const prerelease = preStr
+    ? preStr.split('.').map((part) => (/^\d+$/.test(part) ? Number(part) : part))
+    : [];
+  return { major, minor, patch, prerelease };
+}
+
+export function compareSemverStrings(a, b) {
+  const pa = parseSemverForSort(a);
+  const pb = parseSemverForSort(b);
+  if (!pa && !pb) return 0;
+  if (!pa) return -1;
+  if (!pb) return 1;
+  if (pa.major !== pb.major) return pa.major - pb.major;
+  if (pa.minor !== pb.minor) return pa.minor - pb.minor;
+  if (pa.patch !== pb.patch) return pa.patch - pb.patch;
+  const aPre = pa.prerelease;
+  const bPre = pb.prerelease;
+  if (aPre.length === 0 && bPre.length === 0) return 0;
+  if (aPre.length === 0) return 1;
+  if (bPre.length === 0) return -1;
+  const len = Math.max(aPre.length, bPre.length);
+  for (let i = 0; i < len; i++) {
+    if (i >= aPre.length) return -1;
+    if (i >= bPre.length) return 1;
+    const x = aPre[i];
+    const y = bPre[i];
+    if (x === y) continue;
+    if (typeof x === 'number' && typeof y === 'number') return x - y;
+    if (typeof x === 'number') return -1;
+    if (typeof y === 'number') return 1;
+    return String(x).localeCompare(String(y));
+  }
+  return 0;
+}
+
+/**
+ * Pick the comparison base tag for release notes:
+ * - Stable releases compare against the latest strictly older *stable* tag so all
+ *   beta iteration commits are included in the final release notes.
+ * - Prerelease builds compare against the latest strictly older tag (stable or beta).
+ * - Non-SemVer pointer tags (e.g. `beta-channel`) are ignored.
+ */
+export function selectPreviousReleaseTag(currentVersion, tags = []) {
+  const currentNorm = normalizeVersion(currentVersion);
+  const currentTag = `v${currentNorm}`;
+  const currentIsPrerelease = currentNorm.includes('-');
+
+  const candidates = tags
+    .map((t) => String(t || '').trim())
+    .filter((t) => {
+      if (!t || t === currentTag) return false;
+      const norm = normalizeVersion(t);
+      if (!parseSemverForSort(norm)) return false;
+      if (!currentIsPrerelease && norm.includes('-')) return false;
+      return compareSemverStrings(norm, currentNorm) < 0;
+    });
+
+  candidates.sort((a, b) => compareSemverStrings(b, a));
+  return candidates[0] ?? '';
+}
 
 function runGit(args) {
   try {
@@ -31,16 +117,16 @@ function getRepoSlug() {
   return match ? match[1] : 'sindng-ui/logextractor_rauri';
 }
 
-function findPreviousTag(currentTag) {
-  const rawTags = runGit(['tag', '--sort=-v:refname']);
+function findPreviousTag(currentVersion) {
+  const rawTags = runGit(['tag', '--list', 'v*']);
   if (!rawTags) return '';
 
   const tags = rawTags
     .split(/\r?\n/)
     .map((t) => t.trim())
-    .filter((t) => /^v?\d+\.\d+\.\d+/.test(t));
+    .filter(Boolean);
 
-  return tags.find((tag) => tag !== currentTag) || '';
+  return selectPreviousReleaseTag(currentVersion, tags);
 }
 
 function parseCommits(rangeSpec) {
@@ -110,16 +196,21 @@ function formatCommitLine(commit, repoSlug) {
   return lines.join('\n');
 }
 
-function buildReleaseNotes() {
-  const version = (process.env.RELEASE_VERSION || getPackageVersion() || '0.0.0').replace(/^v/, '');
+export function buildReleaseNotes(options = {}) {
+  const version = normalizeVersion(
+    options.version || process.env.RELEASE_VERSION || getPackageVersion() || '0.0.0'
+  );
   const currentTag = `v${version}`;
-  const repoSlug = getRepoSlug();
+  const isPrerelease = version.includes('-');
+  const repoSlug = options.repo || getRepoSlug();
+  const customNotes = String(options.customNotes ?? process.env.CUSTOM_NOTES ?? '').trim();
 
-  const prevTag = findPreviousTag(currentTag);
+  const prevTag =
+    options.previousTag !== undefined ? options.previousTag : findPreviousTag(version);
   const rangeSpec = prevTag ? `${prevTag}..HEAD` : '';
 
-  let commits = parseCommits(rangeSpec);
-  if (commits.length === 0 && prevTag) {
+  let commits = options.commits ?? parseCommits(rangeSpec);
+  if (commits.length === 0 && prevTag && !options.commits) {
     commits = parseCommits('');
   }
 
@@ -142,7 +233,17 @@ function buildReleaseNotes() {
     { key: 'changes', title: '### 📝 Changes' },
   ];
 
-  const lines = [`## 🎉 HappyTool Tauri Edition v${version}`, ''];
+  const lines = [
+    isPrerelease
+      ? `## 🧪 HappyTool Tauri Edition v${version} (Beta)`
+      : `## 🎉 HappyTool Tauri Edition v${version}`,
+    '',
+  ];
+
+  if (customNotes) {
+    lines.push(customNotes);
+    lines.push('');
+  }
 
   let hasSection = false;
   for (const section of sections) {
@@ -155,7 +256,7 @@ function buildReleaseNotes() {
     }
   }
 
-  if (!hasSection) {
+  if (!hasSection && !customNotes) {
     lines.push('### 📝 Changes');
     lines.push('- Maintenance and build updates.');
     lines.push('');
@@ -163,15 +264,22 @@ function buildReleaseNotes() {
 
   lines.push('---');
   if (prevTag && repoSlug) {
-    lines.push(`**Full Changelog**: [\`${prevTag}...${currentTag}\`](https://github.com/${repoSlug}/compare/${prevTag}...${currentTag})`);
+    lines.push(
+      `**Full Changelog**: [\`${prevTag}...${currentTag}\`](https://github.com/${repoSlug}/compare/${prevTag}...${currentTag})`
+    );
   }
 
-  const diffStat = prevTag ? runGit(['diff', '--shortstat', `${prevTag}..HEAD`]) : '';
+  const diffStat =
+    options.commits === undefined && prevTag ? runGit(['diff', '--shortstat', `${prevTag}..HEAD`]) : '';
   if (diffStat) {
     lines.push(`**Diff Stat**: ${diffStat}`);
   }
 
-  lines.push('> Automated Build by GitHub Actions · High-Performance Log Analyzer (Tauri 2.0) · Windows Standalone Installer (`.msi` / `.exe`)');
+  lines.push(
+    isPrerelease
+      ? '> Automated Beta Prerelease Build by GitHub Actions · HappyTool Tauri 2.0 · Windows NSIS Installer (`.exe`)'
+      : '> Automated Build by GitHub Actions · High-Performance Log Analyzer (Tauri 2.0) · Windows Standalone Installer (`.msi` / `.exe`)'
+  );
 
   return lines.join('\n');
 }
@@ -189,4 +297,10 @@ function main() {
   console.log(releaseNotes);
 }
 
-main();
+const isDirectExecution =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isDirectExecution) {
+  main();
+}
