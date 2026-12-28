@@ -14,7 +14,7 @@ Welcome to the architectural map of **HappyTool Tauri** (Tauri 2.0 Standalone Hi
   - `src-tauri/src/commands/window_os.rs` (Window State Persistence, Native WebView2 Zoom, Clipboard, Opener, Frameless Controls)
   - `src-tauri/src/commands/settings_cli.rs` (Settings Sync, SDB Command Runner, Headless CLI Mode)
   - `src-tauri/src/commands/stream_engine.rs`, `stream_sdb.rs`, `stream_ssh.rs`, `stream_serial.rs` (Native Rust SDB/SSH/Serial live streaming with `LogBatchEmitter` 20ms batching, `clear_gen: AtomicU64` generation-based uninterrupted live screen clear, UTF-8 streaming decoder, and Socket.IO fallback spawner)
-  - `src-tauri/src/commands/updater/` (`mod.rs`, `semver.rs`, `feed.rs`, `win_http.rs`, `installer.rs`, `tests.rs` — GitHub Release Stable/Beta SemVer Updater, Rate-Limit-Free `latest.json` & `beta-channel/beta.json` CDN Cascade with `tokio::join!` auto-promotion, Windows `.NET HttpClient` Corporate Proxy Fallback, Emergency Stable Rollback, and Windows NSIS/MSI Silent Install & Relaunch)
+  - `src-tauri/src/commands/updater/` (`mod.rs`, `semver.rs`, `feed.rs`, `win_http.rs`, `installer.rs`, `tests.rs` — GitHub Release Stable/Beta SemVer Updater, Rate-Limit-Free `latest.json` & `beta-channel/beta.json` CDN Cascade with HTTP-404-only legacy `api.github.com` fallback and `tokio::join!` auto-promotion, Windows `.NET HttpClient` Corporate Proxy Fallback, Emergency Stable Rollback, and Windows NSIS/MSI Silent Install & Relaunch)
 - **Platform Bridge & Streaming**:
   - `utils/tauriBridge.ts`: 1:1 `window.electronAPI` emulation, synchronous `getZoomFactor()`, `.title-drag` window dragging delegation, and local file path registry.
   - `utils/tauriSocket.ts`: `HybridTauriSocket` bridging port `3003` Socket.IO server (`server/index.cjs`) and Tauri Native IPC/Events.
@@ -22,7 +22,7 @@ Welcome to the architectural map of **HappyTool Tauri** (Tauri 2.0 Standalone Hi
 - **CI/CD Automation**:
   - `.github/workflows/release.yml`: GitHub Actions workflow (`main`/`master`/`beta` push + `workflow_dispatch` + `workflow_call`) supporting Stable & Beta Prerelease builds (`--bundles nsis` for beta, `.exe`/`.msi` for stable), SemVer-aware cumulative release notes (`.github/scripts/generate-release-notes.mjs`), and rate-limit-free CDN manifests (`scripts/generate-latest-manifest.mjs` -> `latest.json` & `beta-channel/beta.json`).
   - `.github/workflows/promote-stable.yml`: 1-click GitHub Web workflow to merge optional `beta` into `main`, promote `-beta.N` to Stable SemVer via `scripts/bump-version.mjs`, and trigger `release.yml` via `workflow_call`.
-  - `scripts/bump-version.mjs`, `scripts/generate-latest-manifest.mjs`, `scripts/mock-update-server.mjs`: Local CLI helpers for beta bumps (`npm run version:beta`), stable promotion (`npm run version:promote`), CDN manifest generation, and local Mock Update E2E server (`npm run test:update-mock`).
+  - `scripts/bump-version.mjs`, `scripts/generate-latest-manifest.mjs`, `scripts/mock-update-server.mjs`: Shebang-free Node 22 Vitest-compatible local CLI helpers for beta bumps (`npm run version:beta`), stable promotion (`npm run version:promote`), CDN manifest generation, and local Mock Update E2E server (`npm run test:update-mock`).
 
 ---
 

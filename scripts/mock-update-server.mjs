@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Local Mock GitHub Releases Server for E2E testing of HappyTool Tauri auto-updater
  * (Stable + Beta + Rollback).

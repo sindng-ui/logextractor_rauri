@@ -459,4 +459,82 @@ describe('AppUpdateCard & AppsHomeView Updater Integration', () => {
     expect(useAppUpdaterStore.getState().status).toBe('downloading');
     expect(useAppUpdaterStore.getState().progress?.percent).toBe(50);
   });
+
+  it('displays compact error pill with full diagnostic tooltip on uncached startup check failure', async () => {
+    const rawError = 'GitHub API rate limit exceeded. Please try again later.';
+    (window as any).electronAPI = {
+      getAppVersion: vi.fn().mockResolvedValue('2.3.0'),
+      checkAppUpdate: vi.fn().mockRejectedValue(new Error(rawError)),
+      onUpdateDownloadProgress: vi.fn(() => () => {}),
+    };
+
+    const { getByText, queryByText } = render(
+      <AppsHomeView
+        apps={createMockApps()}
+        onSelectApp={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      const label = getByText('Rate limited');
+      const button = label.closest('button');
+      expect(button?.getAttribute('title')).toBe(`${rawError} (Click to retry)`);
+    });
+    expect(queryByText(rawError)).toBeNull();
+  });
+
+  it('retains cached up-to-date status on background check failure but surfaces error on manual retry', async () => {
+    localStorage.setItem(
+      'happytool_update_cache_v1',
+      JSON.stringify({
+        checkedAt: Date.now() - 1000 * 60 * 60, // expired TTL
+        etag: '"etag-230"',
+        channel: 'stable',
+        result: {
+          status: 'up_to_date',
+          hasUpdate: false,
+          currentVersion: '2.3.0',
+          latestVersion: '2.3.0',
+          isDevMode: false,
+          isPrerelease: false,
+          channel: 'stable',
+          isRollback: false,
+        },
+      })
+    );
+
+    const checkAppUpdate = vi
+      .fn()
+      .mockRejectedValue(new Error('Network error while checking updates: connection timed out'));
+
+    (window as any).electronAPI = {
+      getAppVersion: vi.fn().mockResolvedValue('2.3.0'),
+      checkAppUpdate,
+      onUpdateDownloadProgress: vi.fn(() => () => {}),
+    };
+
+    const { getByText, getByLabelText, queryByText } = render(
+      <AppsHomeView
+        apps={createMockApps()}
+        onSelectApp={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />
+    );
+
+    // Background auto-check fails -> silently restores cached "Up to date" status
+    await waitFor(() => {
+      expect(checkAppUpdate).toHaveBeenCalledTimes(1);
+      expect(getByText('Up to date')).toBeTruthy();
+    });
+    expect(queryByText('Offline · Retry')).toBeNull();
+
+    // Explicit manual refresh -> surfaces compact error pill with full error in tooltip
+    fireEvent.click(getByLabelText('Check for updates'));
+
+    await waitFor(() => {
+      expect(checkAppUpdate).toHaveBeenCalledTimes(2);
+      expect(getByText('Offline · Retry')).toBeTruthy();
+    });
+  });
 });

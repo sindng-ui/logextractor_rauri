@@ -302,6 +302,16 @@ export const useAppUpdaterStore = create<AppUpdaterStore>((set, get) => ({
       );
     } catch (err) {
       if (seq !== activeCheckSeq) return;
+      if (!force && cacheMatchesVersion && cached?.result) {
+        set((prev) =>
+          prev.status === 'downloading' || prev.status === 'installing'
+            ? prev
+            : applyCheckResultToState(prev, cached.result, effectiveChannel, {
+                respectSkipped: true,
+              })
+        );
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       set((prev) =>
         prev.status === 'downloading' || prev.status === 'installing'
@@ -309,6 +319,7 @@ export const useAppUpdaterStore = create<AppUpdaterStore>((set, get) => ({
           : {
               ...prev,
               status: 'error',
+              latestVersion: null,
               error: message,
             }
       );

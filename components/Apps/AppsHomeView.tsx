@@ -3,7 +3,7 @@ import { motion } from 'framer-motion';
 import { Check, FlaskConical, LayoutGrid, Loader2, RefreshCw, Sparkles } from 'lucide-react';
 import { AppLauncherEntry } from '../../plugins/appsRegistry';
 import { useAppUpdater } from '../../hooks/useAppUpdater';
-import { isPrereleaseVersion } from '../../utils/appUpdater';
+import { formatShortUpdaterError, isPrereleaseVersion } from '../../utils/appUpdater';
 import AppsLauncherPanel from './AppsLauncherPanel';
 import AppUpdateCard from './AppUpdateCard';
 
@@ -213,11 +213,15 @@ const AppsHomeView: React.FC<AppsHomeViewProps> = ({
             <button
               type="button"
               onClick={handleManualCheck}
-              title={updaterState.error || 'Retry update check'}
-              className="inline-flex items-center gap-1.5 max-w-[260px] px-2.5 py-1 rounded-full bg-rose-500/10 hover:bg-rose-500/20 border border-rose-400/30 text-[11px] font-mono text-rose-300 transition-colors"
+              title={
+                updaterState.error
+                  ? `${updaterState.error} (Click to retry)`
+                  : 'Retry update check'
+              }
+              className="inline-flex items-center gap-1.5 max-w-[220px] px-2.5 py-1 rounded-full bg-slate-900/85 hover:bg-slate-800/90 border border-amber-500/30 text-[11px] font-mono text-amber-300/90 transition-colors"
             >
               <RefreshCw size={10} className="shrink-0" />
-              <span className="truncate">{updaterState.error || 'Check updates'}</span>
+              <span className="truncate">{formatShortUpdaterError(updaterState.error)}</span>
             </button>
           ) : null}
         </div>

@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it, expect } from 'vitest';
 import {
   computeNextBetaVersion,
@@ -154,5 +156,19 @@ describe('release automation scripts (beta channel & stable promotion)', () => {
       'https://github.com/sindng-ui/logextractor_rauri/releases/download/v2.3.0/HappyTool.Tauri_2.3.0_x64-setup.exe'
     );
     expect(parsed[1].name).toBe('HappyTool.Tauri_2.3.0_x64_en-US.msi');
+  });
+
+  it('keeps ESM release scripts shebang-free for Node 22 Vitest SSR compatibility', () => {
+    const scriptPaths = [
+      'scripts/bump-version.mjs',
+      'scripts/generate-latest-manifest.mjs',
+      'scripts/mock-update-server.mjs',
+      '.github/scripts/generate-release-notes.mjs',
+    ];
+    for (const relPath of scriptPaths) {
+      const fullPath = path.resolve(process.cwd(), relPath);
+      const content = fs.readFileSync(fullPath, 'utf8');
+      expect(content.startsWith('#!'), `${relPath} must not start with a shebang`).toBe(false);
+    }
   });
 });

@@ -1,9 +1,12 @@
 use std::cmp::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use super::feed::{
-    build_check_result_for_channel, check_release_from_url_for_channel,
+    build_check_result_for_channel, check_beta_cascade_with_urls,
+    check_release_from_url_for_channel, check_stable_cascade_with_urls,
     fetch_latest_from_releases_list, parse_releases_list_response, pick_higher_candidate,
     select_windows_installer_asset, GitHubAsset, GitHubRelease, UpdateChannel,
 };
@@ -53,6 +56,29 @@ async fn spawn_json_server(status: u16, body: String) -> String {
         }
     });
     format!("http://{}/feed.json", addr)
+}
+
+async fn spawn_counting_json_server(status: u16, body: String) -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&hits);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            hits_clone.fetch_add(1, AtomicOrdering::SeqCst);
+            let mut req_buf = [0u8; 2048];
+            let _ = stream.read(&mut req_buf).await;
+            let header = format!(
+                "HTTP/1.1 {} STATUS\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                status,
+                body.len()
+            );
+            let _ = stream.write_all(header.as_bytes()).await;
+            let _ = stream.write_all(body.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+    (format!("http://{}/feed.json", addr), hits)
 }
 
 #[test]
@@ -259,4 +285,81 @@ async fn mock_http_reads_beta_manifest_and_releases_list() {
             .unwrap();
     assert!(list_res.has_update);
     assert_eq!(list_res.latest_version.as_deref(), Some("2.2.6-beta.3"));
+}
+
+#[tokio::test]
+async fn cascade_only_falls_back_to_api_on_http_404() {
+    let client = reqwest::Client::new();
+    let stable_payload = r#"{
+      "tag_name": "v2.3.0",
+      "name": "HappyTool v2.3.0",
+      "body": "- Stable CDN release",
+      "html_url": "https://github.com/sindng-ui/logextractor_rauri/releases/tag/v2.3.0",
+      "draft": false,
+      "prerelease": false,
+      "assets": []
+    }"#;
+
+    // 1. Stable manifest returns 503 -> must fail without touching legacy API
+    let (cdn_503_url, cdn_503_hits) =
+        spawn_counting_json_server(503, r#"{"error":"upstream"}"#.to_string()).await;
+    let (api_unused_url, api_unused_hits) =
+        spawn_counting_json_server(200, stable_payload.to_string()).await;
+    let (list_unused_url, list_unused_hits) =
+        spawn_counting_json_server(200, "[]".to_string()).await;
+
+    let err_res = check_stable_cascade_with_urls(
+        &client,
+        &cdn_503_url,
+        &api_unused_url,
+        &list_unused_url,
+        "2.2.5",
+        None,
+        true,
+    )
+    .await;
+    assert!(err_res.is_err());
+    assert_eq!(cdn_503_hits.load(AtomicOrdering::SeqCst), 1);
+    assert_eq!(api_unused_hits.load(AtomicOrdering::SeqCst), 0);
+    assert_eq!(list_unused_hits.load(AtomicOrdering::SeqCst), 0);
+
+    // 2. Stable manifest returns 404 -> falls back to legacy API and succeeds
+    let (cdn_404_url, cdn_404_hits) =
+        spawn_counting_json_server(404, "Not Found".to_string()).await;
+    let (api_ok_url, api_ok_hits) =
+        spawn_counting_json_server(200, stable_payload.to_string()).await;
+
+    let ok_res = check_stable_cascade_with_urls(
+        &client,
+        &cdn_404_url,
+        &api_ok_url,
+        &list_unused_url,
+        "2.2.5",
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    assert!(ok_res.has_update);
+    assert_eq!(ok_res.latest_version.as_deref(), Some("2.3.0"));
+    assert_eq!(cdn_404_hits.load(AtomicOrdering::SeqCst), 1);
+    assert_eq!(api_ok_hits.load(AtomicOrdering::SeqCst), 1);
+
+    // 3. Beta manifest returns 403 -> must fail without touching releases list API
+    let (beta_403_url, beta_403_hits) =
+        spawn_counting_json_server(403, "Forbidden".to_string()).await;
+    let (beta_list_url, beta_list_hits) =
+        spawn_counting_json_server(200, "[]".to_string()).await;
+
+    let beta_err = check_beta_cascade_with_urls(
+        &client,
+        &beta_403_url,
+        &beta_list_url,
+        "2.2.5",
+        true,
+    )
+    .await;
+    assert!(beta_err.is_err());
+    assert_eq!(beta_403_hits.load(AtomicOrdering::SeqCst), 1);
+    assert_eq!(beta_list_hits.load(AtomicOrdering::SeqCst), 0);
 }

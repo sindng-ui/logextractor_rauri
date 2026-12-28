@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo } from 'react';
 import {
+  AlertCircle,
   CheckCircle2,
   DownloadCloud,
   Eye,
@@ -14,7 +15,7 @@ import {
   retainUpdateProgressListener,
   useAppUpdaterStore,
 } from '../../stores/useAppUpdaterStore';
-import { isPrereleaseVersion } from '../../utils/appUpdater';
+import { formatShortUpdaterError, isPrereleaseVersion } from '../../utils/appUpdater';
 import { useToast } from '../../contexts/ToastContext';
 import AppUpdateCard from '../Apps/AppUpdateCard';
 
@@ -258,6 +259,14 @@ export const UpdateSettingsSection: React.FC = React.memo(() => {
                   Up to date ({channel === 'beta' ? 'Beta' : 'Stable'} channel)
                 </span>
               </>
+            ) : status === 'error' && error ? (
+              <span
+                className="inline-flex items-center gap-1.5 text-amber-500 dark:text-amber-300/90 max-w-[300px]"
+                title={error}
+              >
+                <AlertCircle size={13} className="shrink-0" />
+                <span className="truncate">{formatShortUpdaterError(error)}</span>
+              </span>
             ) : skippedVersion ? (
               <span>Skipped v{skippedVersion} (will notify on newer releases)</span>
             ) : (

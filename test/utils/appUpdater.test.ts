@@ -7,6 +7,7 @@ import {
   compareSemVer,
   formatBytes,
   formatReleaseDate,
+  formatShortUpdaterError,
   getSkippedVersion,
   getUpdateChannel,
   isNewerVersion,
@@ -94,6 +95,19 @@ describe('appUpdater utilities', () => {
       'Added ETag caching',
       'Fixed memory leak',
     ]);
+
+    expect(formatShortUpdaterError('GitHub API rate limit exceeded. Please try again later.')).toBe(
+      'Rate limited'
+    );
+    expect(formatShortUpdaterError('Access denied by server or corporate proxy (HTTP 403).')).toBe(
+      'Proxy / access blocked'
+    );
+    expect(formatShortUpdaterError('Network error while checking updates: connection timed out')).toBe(
+      'Offline · Retry'
+    );
+    expect(formatShortUpdaterError('Unexpected JSON parse error')).toBe('Check failed · Retry');
+    expect(formatShortUpdaterError('')).toBe('Check updates');
+    expect(formatShortUpdaterError(null)).toBe('Check updates');
   });
 
   it('reads, writes, and clears update cache and skipped version in localStorage', () => {
@@ -220,5 +234,14 @@ describe('appUpdater utilities', () => {
     expect(betaRes.latestVersion).toBe('2.2.6-beta.2');
     expect(betaRes.isPrerelease).toBe(true);
     expect(betaRes.channel).toBe('beta');
+
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      headers: new Headers({ 'x-ratelimit-remaining': '0' }),
+    });
+    await expect(checkUpdateViaBrowserFetch('2.2.5')).rejects.toThrow(
+      /GitHub API rate limit exceeded/i
+    );
   });
 });

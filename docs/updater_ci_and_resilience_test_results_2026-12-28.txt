@@ -1,0 +1,56 @@
+================================================================================
+HappyTool Tauri v2.3.0 CI Recovery & Corporate Updater Resilience — Verification Report
+Date: 2026-12-28
+================================================================================
+
+[1] Rust Backend Check & Test Build -> PASS
+  - Command 1: cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+    Result: EXIT CODE 0 (Finished dev profile in 3.67s, 0 errors, 0 warnings)
+  - Command 2: cargo test --manifest-path src-tauri/Cargo.toml --no-run
+    Result: EXIT CODE 0 (Finished test profile in 20.17s, 0 errors, 0 warnings)
+  - Verified Changes (`src-tauri/src/commands/updater/`):
+    * `feed.rs` (787 lines): Added `ManifestFetchOutcome` (`Found`/`NotFound`/`Failed`), `fetch_manifest_for_channel`, `check_stable_cascade_with_urls`, and `check_beta_cascade_with_urls`. Legacy `api.github.com` fallback now triggers ONLY on HTTP 404 (not on 5xx, 403, timeout, or network errors), preventing spurious rate-limit errors and redundant timeouts.
+    * `tests.rs` (365 lines): Added `spawn_counting_json_server` + `cascade_only_falls_back_to_api_on_http_404` verifying Stable 503 (0 API hits), Stable 404 (1 API hit, succeeds), and Beta 403 (0 list API hits).
+  - Environment Note: Running the compiled test binary directly on Windows hits the pre-existing `rfd`/`comctl32` `0xc0000139` harness issue; CI uses `cargo test --manifest-path src-tauri/Cargo.toml --no-run`.
+
+[2] TypeScript Type Check -> PASS
+  - Command: npx tsc --noEmit (excluding pre-existing `src-tauri/target/` Tauri codegen binary `.ts` artifacts)
+  - Result: 0 TypeScript errors across all workspace source & test files
+
+[3] Frontend Unit & Component Tests (Vitest — Exact CI Suite) -> PASS
+  - Command: npx vitest run test/utils/appUpdater.test.ts test/utils/releaseScripts.test.ts test/components/AppUpdateCard.test.tsx test/components/UpdateSettingsSection.test.tsx test/components/AppsLauncher.test.tsx test/utils/tauriBridge.test.tsx
+  - Result: Test Files 6 passed (6) | Tests 33 passed (33) | Duration 7.36s
+  - Breakdown:
+    * test/utils/appUpdater.test.ts (6 passed): SemVer/prerelease, channel persistence, `formatShortUpdaterError` (rate limit / proxy / offline / generic / empty), cache/skip storage, mock builders, browser fallback 200/304/404/beta + 403 rate-limit detection
+    * test/utils/releaseScripts.test.ts (6 passed): bump-version, SemVer previous tag selection, Beta/Stable release notes, CDN manifest generation, GitHub asset normalization + shebang-free Node 22 Vitest SSR regression guard
+    * test/components/AppUpdateCard.test.tsx (9 passed): Stable/Beta/Rollback cards, progress/cancel, stale cache invalidation, BETA badge & rollback persistence, active-download guard, compact error pill + full diagnostic tooltip, background auto-check cache retention vs manual retry error surfacing
+    * test/components/UpdateSettingsSection.test.tsx (3 passed): Channel switch, Rollback button, Clear Skip
+    * test/components/AppsLauncher.test.tsx (5 passed): Zero regression on launcher keydown/WAAPI/height scaling
+    * test/utils/tauriBridge.test.tsx (4 passed): Zero regression on Tauri bridge & WindowTitleBarControls
+
+[4] Production Frontend Bundle (`npm run build`) -> PASS
+  - Result: EXIT CODE 0 (vite v6.4.5 built 2911 modules in 4.04s)
+
+[5] CLI Smoke Checks -> PASS
+  - `npm run version:beta -- --dry-run`             -> `[dry-run] 2.3.0 -> 2.3.1-beta.1` (EXIT 0)
+  - `node .github/scripts/generate-release-notes.mjs` -> 34 lines valid Markdown (EXIT 0)
+
+[6] File Line Count (<= 900 lines) & Zero-Blur Audit -> PASS (OVERALL_BAD=0)
+  - scripts/bump-version.mjs                         : 155 lines | blur=0
+  - scripts/mock-update-server.mjs                   : 158 lines | blur=0
+  - src-tauri/src/commands/updater/feed.rs           : 787 lines | blur=0
+  - src-tauri/src/commands/updater/tests.rs          : 365 lines | blur=0
+  - utils/appUpdater.ts                              : 437 lines | blur=0
+  - stores/useAppUpdaterStore.ts                     : 547 lines | blur=0
+  - components/Apps/AppsHomeView.tsx                 : 274 lines | blur=0
+  - components/Settings/UpdateSettingsSection.tsx    : 379 lines | blur=0
+  - test/utils/releaseScripts.test.ts                : 174 lines | blur=0
+  - test/utils/appUpdater.test.ts                    : 247 lines | blur=0
+  - test/components/AppUpdateCard.test.tsx           : 540 lines | blur=0
+
+[7] Performance & Regression Audit -> PASS
+  - Non-404 CDN failures return immediately without triggering a second timeout / PowerShell proxy fallback / rate-limited `api.github.com` call.
+  - Background startup check failures retain valid same-version/channel cached state with zero extra re-renders or noisy error banners; manual retries clear stale `latestVersion` and surface compact header/settings error indicators with full tooltips.
+  - Zero-Blur (`backdrop-blur` / `filter: blur` = 0) and memoized callbacks (`handleManualCheck`, `React.memo`) preserved across `AppsHomeView` and `UpdateSettingsSection`.
+  - `package.json` version remains `2.3.0` so pushing to `main` triggers `Release Tauri App` (`refs/tags/v2.3.0` absent) to publish `v2.3.0` + `latest.json`.
+================================================================================

@@ -148,6 +148,25 @@ export function formatReleaseDate(isoDate?: string | null): string {
 }
 
 /**
+ * Formats verbose network/proxy/GitHub updater errors into a short, non-truncating pill label.
+ * Full diagnostic details remain available in tooltip `title` attributes and Settings toasts.
+ */
+export function formatShortUpdaterError(error?: string | null): string {
+  const raw = (error ?? '').trim();
+  if (!raw) return 'Check updates';
+  if (/rate\s*limit|http\s*429|\b429\b/i.test(raw)) {
+    return 'Rate limited';
+  }
+  if (/proxy|access\s*denied|http\s*40[37]|\b40[37]\b/i.test(raw)) {
+    return 'Proxy / access blocked';
+  }
+  if (/network|timed?\s*out|timeout|dns|connect|offline|failed\s+to\s+fetch/i.test(raw)) {
+    return 'Offline · Retry';
+  }
+  return 'Check failed · Retry';
+}
+
+/**
  * Extracts concise plain-text bullet points from a GitHub Release markdown body.
  */
 export function parseReleaseNotesLines(body?: string | null, maxLines = 6): string[] {
@@ -347,6 +366,12 @@ export async function checkUpdateViaBrowserFetch(
       };
     }
     if (!res.ok) {
+      if (
+        (res.status === 403 || res.status === 429) &&
+        res.headers.get('x-ratelimit-remaining') === '0'
+      ) {
+        throw new Error('GitHub API rate limit exceeded. Please try again later.');
+      }
       throw new Error(`GitHub API returned HTTP ${res.status}`);
     }
     const list = (await res.json()) as RawGitHubRelease[];
@@ -398,6 +423,12 @@ export async function checkUpdateViaBrowserFetch(
     };
   }
   if (!res.ok) {
+    if (
+      (res.status === 403 || res.status === 429) &&
+      res.headers.get('x-ratelimit-remaining') === '0'
+    ) {
+      throw new Error('GitHub API rate limit exceeded. Please try again later.');
+    }
     throw new Error(`GitHub API returned HTTP ${res.status}`);
   }
 

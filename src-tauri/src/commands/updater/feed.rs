@@ -501,6 +501,96 @@ pub async fn fetch_latest_from_releases_list(
     )
 }
 
+enum ManifestFetchOutcome {
+    Found(UpdateCheckResult),
+    NotFound,
+    Failed(String),
+}
+
+async fn fetch_manifest_for_channel(
+    client: &reqwest::Client,
+    url: &str,
+    current_version: &str,
+    channel: UpdateChannel,
+    etag: Option<&str>,
+    is_dev_mode: bool,
+) -> ManifestFetchOutcome {
+    match fetch_url_text(client, url, current_version, etag).await {
+        Err(err) => ManifestFetchOutcome::Failed(err),
+        Ok((status, body, resp_etag, remaining)) => {
+            if status == 404 {
+                return ManifestFetchOutcome::NotFound;
+            }
+            match parse_single_release_response(
+                status,
+                &body,
+                resp_etag,
+                remaining.as_deref(),
+                etag,
+                current_version,
+                channel,
+                is_dev_mode,
+            ) {
+                Ok(res) => ManifestFetchOutcome::Found(res),
+                Err(err) => ManifestFetchOutcome::Failed(err),
+            }
+        }
+    }
+}
+
+pub(crate) async fn check_stable_cascade_with_urls(
+    client: &reqwest::Client,
+    manifest_url: &str,
+    api_url: &str,
+    list_url: &str,
+    current_version: &str,
+    etag: Option<&str>,
+    is_dev_mode: bool,
+) -> Result<UpdateCheckResult, String> {
+    // 1. Rate-limit-free GitHub Releases CDN manifest (`latest.json`)
+    match fetch_manifest_for_channel(
+        client,
+        manifest_url,
+        current_version,
+        UpdateChannel::Stable,
+        etag,
+        is_dev_mode,
+    )
+    .await
+    {
+        ManifestFetchOutcome::Found(res) => return Ok(res),
+        ManifestFetchOutcome::Failed(err) => return Err(err),
+        ManifestFetchOutcome::NotFound => {}
+    }
+
+    // 2. Fallback to GitHub REST API `/releases/latest` ONLY when manifest returns HTTP 404
+    // (supports legacy releases published before `latest.json` existed)
+    let (status, body, resp_etag, remaining) =
+        fetch_url_text(client, api_url, current_version, None).await?;
+
+    if status == 404 {
+        return fetch_latest_from_releases_list(
+            client,
+            list_url,
+            current_version,
+            UpdateChannel::Stable,
+            is_dev_mode,
+        )
+        .await;
+    }
+
+    parse_single_release_response(
+        status,
+        &body,
+        resp_etag,
+        remaining.as_deref(),
+        None,
+        current_version,
+        UpdateChannel::Stable,
+        is_dev_mode,
+    )
+}
+
 async fn check_stable_cascade(
     client: &reqwest::Client,
     current_version: &str,
@@ -519,56 +609,29 @@ async fn check_stable_cascade(
         .await;
     }
 
-    // 1. Rate-limit-free GitHub Releases CDN manifest (`latest.json`)
-    if let Ok(res) = check_release_from_url_for_channel(
+    check_stable_cascade_with_urls(
         client,
         GITHUB_LATEST_MANIFEST_URL,
+        GITHUB_LATEST_API_URL,
+        GITHUB_RELEASES_LIST_URL,
         current_version,
-        UpdateChannel::Stable,
         etag,
         is_dev_mode,
     )
     .await
-    {
-        return Ok(res);
-    }
-
-    // 2. Fallback to GitHub REST API `/releases/latest` (supports legacy releases without latest.json)
-    let (status, body, resp_etag, remaining) =
-        fetch_url_text(client, GITHUB_LATEST_API_URL, current_version, etag).await?;
-
-    if status == 404 {
-        return fetch_latest_from_releases_list(
-            client,
-            GITHUB_RELEASES_LIST_URL,
-            current_version,
-            UpdateChannel::Stable,
-            is_dev_mode,
-        )
-        .await;
-    }
-
-    parse_single_release_response(
-        status,
-        &body,
-        resp_etag,
-        remaining.as_deref(),
-        etag,
-        current_version,
-        UpdateChannel::Stable,
-        is_dev_mode,
-    )
 }
 
-async fn check_beta_cascade(
+pub(crate) async fn check_beta_cascade_with_urls(
     client: &reqwest::Client,
+    beta_manifest_url: &str,
+    list_url: &str,
     current_version: &str,
     is_dev_mode: bool,
 ) -> Result<UpdateCheckResult, String> {
     // 1. Rate-limit-free rolling Beta manifest (`beta-channel/beta.json`)
-    if let Ok(res) = check_release_from_url_for_channel(
+    match fetch_manifest_for_channel(
         client,
-        GITHUB_BETA_MANIFEST_URL,
+        beta_manifest_url,
         current_version,
         UpdateChannel::Beta,
         None,
@@ -576,15 +639,32 @@ async fn check_beta_cascade(
     )
     .await
     {
-        return Ok(res);
+        ManifestFetchOutcome::Found(res) => return Ok(res),
+        ManifestFetchOutcome::Failed(err) => return Err(err),
+        ManifestFetchOutcome::NotFound => {}
     }
 
-    // 2. Fallback to `/releases?per_page=10` selecting highest valid SemVer (including prereleases)
+    // 2. Fallback to `/releases?per_page=10` ONLY when `beta.json` returns HTTP 404
     fetch_latest_from_releases_list(
         client,
-        GITHUB_RELEASES_LIST_URL,
+        list_url,
         current_version,
         UpdateChannel::Beta,
+        is_dev_mode,
+    )
+    .await
+}
+
+async fn check_beta_cascade(
+    client: &reqwest::Client,
+    current_version: &str,
+    is_dev_mode: bool,
+) -> Result<UpdateCheckResult, String> {
+    check_beta_cascade_with_urls(
+        client,
+        GITHUB_BETA_MANIFEST_URL,
+        GITHUB_RELEASES_LIST_URL,
+        current_version,
         is_dev_mode,
     )
     .await

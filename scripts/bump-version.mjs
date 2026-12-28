@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * SemVer helper CLI for HappyTool Tauri beta & stable release workflows.
  *
