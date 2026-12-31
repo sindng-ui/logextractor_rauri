@@ -32,6 +32,7 @@ import { useAnnotatorState } from '../../components/ScreenshotAnnotator/hooks/us
 import { useSnapDeck } from '../../components/ScreenshotAnnotator/hooks/useSnapDeck';
 import SnapPresentationViewer from '../../components/ScreenshotAnnotator/components/SnapPresentationViewer';
 import SnapDeckExportModal from '../../components/ScreenshotAnnotator/components/SnapDeckExportModal';
+import SnapDeckPanel from '../../components/ScreenshotAnnotator/components/SnapDeckPanel';
 import { db } from '../../utils/db';
 import { loadDeckIndex, loadSlideDocument, saveSlideDocument } from '../../utils/snapDeckStorage';
 import {
@@ -343,5 +344,96 @@ describe('Snap Studio Slide Deck & Presentation Viewer Workflows', () => {
     } finally {
       window.electronAPI = prevApi;
     }
+  });
+
+  it('switches between Slides and saved Decks directly inside the left SnapDeckPanel', () => {
+    const deckA = {
+      id: 'deck-a',
+      title: 'Alpha Bug Flow',
+      createdAt: 1,
+      updatedAt: 2000,
+      slideCount: 1,
+      coverThumbnailDataUrl: '',
+      slideOrder: ['sa1'],
+    };
+    const deckB = {
+      id: 'deck-b',
+      title: 'Beta Release Demo',
+      createdAt: 1,
+      updatedAt: 3000,
+      slideCount: 2,
+      coverThumbnailDataUrl: '',
+      slideOrder: ['sb1', 'sb2'],
+    };
+    const onOpenDeck = vi.fn();
+    const onNewDeck = vi.fn();
+
+    const { getByTestId, getByText, queryByText, getByPlaceholderText } = render(
+      <SnapDeckPanel
+        deck={deckA}
+        deckList={[deckA, deckB]}
+        slides={[
+          { id: 'sa1', title: 'Alpha Slide 1', width: 800, height: 600, annotationCount: 0, thumbnailDataUrl: '', updatedAt: 1 },
+        ]}
+        activeSlideId="sa1"
+        pasteMode="append"
+        replaceKeepAnnotations={false}
+        pendingReplaceSlideId={null}
+        pendingCompareSlideId={null}
+        lastSavedAt={null}
+        isBusy={false}
+        showSdbCapture={false}
+        onRenameDeck={vi.fn()}
+        onSaveDeck={vi.fn()}
+        onOpenExportModal={vi.fn()}
+        onNewDeck={onNewDeck}
+        onOpenDeck={onOpenDeck}
+        onPresentDeck={vi.fn()}
+        onImportDeckFile={vi.fn()}
+        onDuplicateDeck={vi.fn()}
+        onDeleteDeck={vi.fn()}
+        onCloseDeck={vi.fn()}
+        onChangePasteMode={vi.fn()}
+        onToggleKeepAnnotations={vi.fn()}
+        onStartPresentation={vi.fn()}
+        onSelectSlide={vi.fn()}
+        onReorderSlides={vi.fn()}
+        onRenameSlide={vi.fn()}
+        onReplaceFromClipboard={vi.fn()}
+        onStartReplaceWithFile={vi.fn()}
+        onStartReplaceWithSdb={vi.fn()}
+        onCancelPendingTarget={vi.fn()}
+        onCompareFromClipboard={vi.fn()}
+        onCompareWithPrevious={vi.fn()}
+        onStartCompareWithFile={vi.fn()}
+        onDuplicateSlide={vi.fn()}
+        onDeleteSlide={vi.fn()}
+        onPasteSlide={vi.fn()}
+        onAddFiles={vi.fn()}
+      />
+    );
+
+    // Starts on Slides tab showing current slide
+    expect(getByText('Alpha Slide 1')).toBeTruthy();
+
+    // 1-click switch to Decks tab inside left rail shows all saved decks
+    fireEvent.click(getByTestId('deck-panel-tab-decks'));
+    expect(getByText('Alpha Bug Flow')).toBeTruthy();
+    expect(getByText('Beta Release Demo')).toBeTruthy();
+
+    // Search filters saved decks cleanly
+    fireEvent.change(getByPlaceholderText('Search saved decks…'), { target: { value: 'Beta' } });
+    expect(queryByText('Alpha Bug Flow')).toBeNull();
+    expect(getByText('Beta Release Demo')).toBeTruthy();
+
+    // Clicking another saved deck opens it and returns to Slides tab automatically
+    fireEvent.click(getByText('Beta Release Demo'));
+    expect(onOpenDeck).toHaveBeenCalledWith('deck-b');
+    expect(getByText('Alpha Slide 1')).toBeTruthy();
+
+    // Clicking '+' triggers onNewDeck
+    fireEvent.click(getByTestId('deck-panel-tab-decks'));
+    fireEvent.click(getByText('New Deck'));
+    expect(onNewDeck).toHaveBeenCalledTimes(1);
   });
 });

@@ -235,13 +235,13 @@ const AnnotatorHeader: React.FC<AnnotatorHeaderProps> = ({
               ? 'bg-indigo-600/90 border-indigo-400/50 text-white'
               : 'bg-slate-800/90 hover:bg-slate-700 border-white/10 text-slate-300 hover:text-white'
           }`}
-          title="History & Saved Decks Library"
+          title="History & Saved Slide Decks Library"
         >
           <History size={13} />
-          <span className="hidden lg:inline">Library</span>
-          {(historyCount > 0 || deckCount > 0) && (
+          <span className="hidden md:inline">{isDeckMode ? 'Decks' : 'History'}</span>
+          {(isDeckMode ? deckCount : historyCount + deckCount) > 0 && (
             <span className="h-[18px] px-1.5 rounded bg-white/15 text-[10px] font-mono leading-none inline-flex items-center justify-center">
-              {historyCount + deckCount}
+              {isDeckMode ? deckCount : historyCount + deckCount}
             </span>
           )}
         </button>

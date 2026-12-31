@@ -3,22 +3,22 @@ HappyTool Tauri - Snap Studio Slide Deck + F5 Viewer + Export Suite Test Results
 Date: 2026-12-31 (Post Final Performance / Memory / Re-render / Regression Hardening)
 ================================================================================
 
-1. Snap Studio & Slide Deck Focused Test Run (6/6 files, 31/31 tests PASS)
+1. Snap Studio & Slide Deck Focused Test Run (6/6 files, 32/32 tests PASS)
 --------------------------------------------------------------------------------
 Command:
   npx vitest run test/screenshotAnnotator.test.ts test/components/AnnotatorSdbCapture.test.tsx test/snapDeckStorage.test.ts test/snapSlideCache.test.ts test/snapDeckExport.test.ts test/components/SnapDeckWorkflow.test.tsx
 
 Results:
-  PASS  test/screenshotAnnotator.test.ts              (10 tests) 26ms
-  PASS  test/components/AnnotatorSdbCapture.test.tsx  (4 tests)  80ms
-  PASS  test/snapDeckStorage.test.ts                  (5 tests)  17ms
-  PASS  test/snapSlideCache.test.ts                   (4 tests)  29ms
-  PASS  test/snapDeckExport.test.ts                   (5 tests)  3ms
-  PASS  test/components/SnapDeckWorkflow.test.tsx     (3 tests)  101ms
+  PASS  test/screenshotAnnotator.test.ts              (10 tests) 24ms
+  PASS  test/components/AnnotatorSdbCapture.test.tsx  (4 tests)  82ms
+  PASS  test/snapDeckStorage.test.ts                  (5 tests)  16ms
+  PASS  test/snapSlideCache.test.ts                   (4 tests)  40ms
+  PASS  test/snapDeckExport.test.ts                   (5 tests)  4ms
+  PASS  test/components/SnapDeckWorkflow.test.tsx     (4 tests)  150ms
 
   Test Files  6 passed (6)
-       Tests  31 passed (31)
-    Duration  6.08s
+       Tests  32 passed (32)
+    Duration  6.32s
 
 2. Hardening Fixes Verified by Regression Tests
 --------------------------------------------------------------------------------
@@ -39,11 +39,15 @@ Results:
     load, destructured stable keydown deps, 250ms HUD timer throttle, explicit
     GPU canvas (width=0, height=0) & overlayCacheRef pruning on slide change/unmount.
 
+  - [UX-1 / v2.4.1] Left-rail SnapDeckPanel now includes 1-click [Slides | Decks]
+    switcher tab reusing SnapDeckListDrawer with stable callbacks (React.memo
+    100% preserved) + auto-selects Decks tab when opening right drawer in Deck mode.
+
 3. Build, Rust & Guardrail Checks
 --------------------------------------------------------------------------------
-  - `npm run build` (Vite 6.4.5): PASS (`✓ built in 4.49s`, 2936 modules).
+  - `npm run build` (Vite 6.4.5): PASS (`✓ built in 4.70s`, 2936 modules).
   - `cargo check --manifest-path src-tauri/Cargo.toml`: PASS (`pick_folder` OK).
   - Zero-Blur grep (`backdrop-blur|backdrop-filter|filter:\s*blur`): 0 matches.
-  - Max file line count in Snap Studio: 676 lines (existing useAnnotatorCanvasInteraction),
-    index.tsx 640 lines, useSnapDeck.ts 540 lines — 0 files near 900-line ceiling.
+  - Line counts: index.tsx 661 lines, SnapDeckPanel.tsx 435 lines, AnnotatorHeader.tsx
+    349 lines, SnapDeckListDrawer.tsx 178 lines — 0 files near 900-line ceiling.
 ================================================================================

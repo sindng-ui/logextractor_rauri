@@ -5,12 +5,12 @@ import { SnapDeckMeta } from '../../../types/snapDeck';
 interface SnapDeckListDrawerProps {
   decks: SnapDeckMeta[];
   activeDeckId: string | null;
-  onOpenDeck: (deckId: string) => void;
-  onPresentDeck: (deckId: string) => void;
-  onNewDeck: () => void;
+  onOpenDeck: (deckId: string) => void | Promise<unknown>;
+  onPresentDeck: (deckId: string) => void | Promise<unknown>;
+  onNewDeck: () => void | Promise<unknown>;
   onImportDeckFile: () => void;
-  onDuplicateDeck: (deckId: string) => void;
-  onDeleteDeck: (deckId: string) => void;
+  onDuplicateDeck: (deckId: string) => void | Promise<unknown>;
+  onDeleteDeck: (deckId: string) => void | Promise<unknown>;
 }
 
 function formatRelativeTime(ts: number): string {

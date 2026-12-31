@@ -200,6 +200,21 @@ const ScreenshotAnnotator: React.FC<ScreenshotAnnotatorProps> = ({
     pendingFileTargetRef.current = null;
     fileInputRef.current?.click();
   }, []);
+  const handleOpenDeckPackagePicker = useCallback(() => {
+    deckPackageInputRef.current?.click();
+  }, []);
+  const handleOpenDeckFromPanel = useCallback(
+    (deckId: string) => void deck.openDeck(deckId, 0),
+    [deck.openDeck]
+  );
+  const handleToggleHistoryDrawer = useCallback(() => {
+    setIsHistoryOpen((prev) => {
+      if (!prev && isDeckModeRef.current) {
+        setDrawerTab('decks');
+      }
+      return !prev;
+    });
+  }, []);
   const handleCancelPendingTarget = useCallback(() => {
     deck.setPendingReplaceSlideId(null);
     deck.setPendingCompareSlideId(null);
@@ -369,7 +384,7 @@ const ScreenshotAnnotator: React.FC<ScreenshotAnnotatorProps> = ({
         onToggleSlides={handleToggleSlides}
         onStartPresentation={handlePresentFromStart}
         onOpenExportDeck={handleOpenExportModal}
-        onToggleHistory={() => setIsHistoryOpen((v) => !v)}
+        onToggleHistory={handleToggleHistoryDrawer}
         onTriggerSdbCapture={sdbCapture.triggerCapture}
         onToggleSdbPopover={() => {
           setIsFrameOpen(false);
@@ -415,6 +430,7 @@ const ScreenshotAnnotator: React.FC<ScreenshotAnnotatorProps> = ({
         {deck.isDeckMode && deck.isDeckPanelOpen && deck.activeDeck && (
           <SnapDeckPanel
             deck={deck.activeDeck}
+            deckList={deck.deckList}
             slides={deck.slides}
             activeSlideId={deck.activeSlideId}
             pasteMode={deck.pasteMode}
@@ -428,6 +444,11 @@ const ScreenshotAnnotator: React.FC<ScreenshotAnnotatorProps> = ({
             onSaveDeck={deck.saveDeckNow}
             onOpenExportModal={handleOpenExportModal}
             onNewDeck={deck.createEmptyDeck}
+            onOpenDeck={handleOpenDeckFromPanel}
+            onPresentDeck={actions.handleOpenAndPresentDeck}
+            onImportDeckFile={handleOpenDeckPackagePicker}
+            onDuplicateDeck={deck.duplicateSavedDeck}
+            onDeleteDeck={deck.deleteSavedDeck}
             onCloseDeck={deck.closeDeckMode}
             onChangePasteMode={deck.setPasteMode}
             onToggleKeepAnnotations={deck.setReplaceKeepAnnotations}
