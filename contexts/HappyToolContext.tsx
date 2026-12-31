@@ -36,9 +36,10 @@ export interface HappyToolContextType {
     defaultOutputFolder: string;
     setDefaultOutputFolder: React.Dispatch<React.SetStateAction<string>>;
 
-    // Focus Mode (F11)
+    // Focus Mode (F11 / Snap Studio Presentation)
     isFocusMode: boolean;
     toggleFocusMode: () => void;
+    setFocusMode: (active: boolean) => void;
 
     // Configuration Panel State
     configActiveTab: 'settings' | 'commands';
@@ -72,4 +73,8 @@ export const useHappyTool = () => {
         throw new Error('useHappyTool must be used within a HappyToolProvider');
     }
     return context;
+};
+
+export const useOptionalHappyTool = () => {
+    return useContext(HappyToolContext) ?? null;
 };

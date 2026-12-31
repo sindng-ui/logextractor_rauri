@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Columns2, Layers, Replace, Rows2, X } from 'lucide-react';
+import { Columns2, Layers, ListPlus, Replace, Rows2, SplitSquareHorizontal, X } from 'lucide-react';
 import { StitchMode } from '../../../types/screenshotAnnotator';
 
 interface AnnotatorStitchModalProps {
@@ -19,6 +19,8 @@ const OPTIONS: {
   { mode: 'right', keyHint: '2', label: 'Side-by-Side', sub: 'Place on right (Before / After)', icon: Columns2 },
   { mode: 'below', keyHint: '3', label: 'Stack Below', sub: 'Stitch underneath vertically', icon: Rows2 },
   { mode: 'overlay', keyHint: '4', label: 'Overlay Sticker', sub: 'Movable image on top', icon: Layers },
+  { mode: 'slide', keyHint: '5', label: 'Add as Next Slide', sub: 'Start Slide Deck sequence', icon: ListPlus },
+  { mode: 'compare', keyHint: '6', label: 'Before / After Compare', sub: 'Interactive curtain slider', icon: SplitSquareHorizontal },
 ];
 
 const AnnotatorStitchModal: React.FC<AnnotatorStitchModalProps> = ({
@@ -45,6 +47,12 @@ const AnnotatorStitchModal: React.FC<AnnotatorStitchModalProps> = ({
       } else if (e.key === '4') {
         e.preventDefault();
         onChoose('overlay');
+      } else if (e.key === '5') {
+        e.preventDefault();
+        onChoose('slide');
+      } else if (e.key === '6') {
+        e.preventDefault();
+        onChoose('compare');
       }
     };
     window.addEventListener('keydown', onKeyDown, true);

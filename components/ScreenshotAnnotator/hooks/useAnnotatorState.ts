@@ -13,6 +13,7 @@ import {
   RectBox,
   SpotlightConfig,
 } from '../../../types/screenshotAnnotator';
+import { SlideCompareConfig } from '../../../types/snapDeck';
 import {
   clearAnnotatorHistory,
   deleteAnnotatorHistoryEntry,
@@ -108,6 +109,7 @@ export function useAnnotatorState(
   const prefsSaveTimerRef = useRef<number | null>(null);
 
   const autoSaveTimerRef = useRef<number | null>(null);
+  const suppressHistoryRef = useRef(false);
 
   // Persist user preferences (tool, style, frame, spotlight) with 250ms debounce & flush on unmount
   useEffect(() => {
@@ -150,6 +152,7 @@ export function useAnnotatorState(
 
   const persistCurrentToHistory = useCallback(
     async (targetDoc?: AnnotatorDocument | null, targetId?: string | null, targetTitle?: string) => {
+      if (suppressHistoryRef.current) return;
       const d = targetDoc ?? docRef.current;
       const id = targetId ?? docIdRef.current;
       const img = baseImgRef.current;
@@ -179,7 +182,7 @@ export function useAnnotatorState(
 
   // Debounced auto-save whenever doc changes
   useEffect(() => {
-    if (!doc || !docId) return;
+    if (!doc || !docId || suppressHistoryRef.current) return;
     if (autoSaveTimerRef.current !== null) {
       window.clearTimeout(autoSaveTimerRef.current);
     }
@@ -218,9 +221,10 @@ export function useAnnotatorState(
   const loadNewDocument = useCallback(
     async (baseDataUrl: string, width: number, height: number, title?: string) => {
       // Save existing work to history before replacing
-      if (docRef.current && docIdRef.current) {
+      if (docRef.current && docIdRef.current && !suppressHistoryRef.current) {
         await persistCurrentToHistory();
       }
+      suppressHistoryRef.current = false;
       const nextId = generateUUID();
       const now = new Date();
       const timeTag = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
@@ -247,6 +251,7 @@ export function useAnnotatorState(
     async (id: string): Promise<boolean> => {
       const loaded = await loadAnnotatorHistoryDocument(id);
       if (!loaded) return false;
+      suppressHistoryRef.current = false;
       const meta = historyMeta.find((m) => m.id === id);
       setDocId(id);
       setDocTitle(meta?.title ?? 'Restored Capture');
@@ -352,6 +357,93 @@ export function useAnnotatorState(
         cropRect: null,
         cutouts: [],
       }));
+    },
+    [commitDocChange]
+  );
+
+  const loadExternalDocument = useCallback(
+    (
+      nextDoc: AnnotatorDocument,
+      nextId: string,
+      nextTitle: string,
+      opts?: { suppressHistory?: boolean }
+    ) => {
+      if (opts?.suppressHistory !== undefined) {
+        suppressHistoryRef.current = opts.suppressHistory;
+      }
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      setDocId(nextId);
+      setDocTitle(nextTitle);
+      setDoc(nextDoc);
+      setUndoStack([]);
+      setRedoStack([]);
+      setSelectedId(null);
+    },
+    []
+  );
+
+  const setSuppressHistory = useCallback((flag: boolean) => {
+    suppressHistoryRef.current = flag;
+    if (flag && autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+  }, []);
+
+  const replaceBaseImageWithMode = useCallback(
+    (baseDataUrl: string, width: number, height: number, keepAnnotations: boolean) => {
+      commitDocChange((prev) => ({
+        ...prev,
+        baseDataUrl,
+        width,
+        height,
+        annotations: keepAnnotations ? prev.annotations : [],
+        cutouts: [],
+        cropRect: null,
+        nextStepNumber: keepAnnotations ? prev.nextStepNumber : 1,
+      }));
+      if (!keepAnnotations) {
+        setSelectedId(null);
+      }
+    },
+    [commitDocChange]
+  );
+
+  const updateCompareConfig = useCallback(
+    (compare: SlideCompareConfig | undefined) => {
+      commitDocChange((prev) => ({
+        ...prev,
+        compare: compare ? { ...compare } : undefined,
+      }));
+    },
+    [commitDocChange]
+  );
+
+  const setBaseAndCompare = useCallback(
+    (
+      baseDataUrl: string,
+      width: number,
+      height: number,
+      compare: SlideCompareConfig | undefined,
+      keepAnnotations = true
+    ) => {
+      commitDocChange((prev) => ({
+        ...prev,
+        baseDataUrl,
+        width,
+        height,
+        compare: compare ? { ...compare } : undefined,
+        annotations: keepAnnotations ? prev.annotations : [],
+        cutouts: [],
+        cropRect: null,
+        nextStepNumber: keepAnnotations ? prev.nextStepNumber : 1,
+      }));
+      if (!keepAnnotations) {
+        setSelectedId(null);
+      }
     },
     [commitDocChange]
   );
@@ -514,6 +606,10 @@ export function useAnnotatorState(
     historyMeta,
     isHistoryLoaded,
     loadNewDocument,
+    loadExternalDocument,
+    setSuppressHistory,
+    savedFrameConfig,
+    savedSpotlightConfig,
     restoreHistoryItem,
     deleteHistoryItem,
     clearHistory,
@@ -526,6 +622,9 @@ export function useAnnotatorState(
     clearCutouts,
     setCropRect,
     replaceBaseImage,
+    replaceBaseImageWithMode,
+    updateCompareConfig,
+    setBaseAndCompare,
     rotateDocument90CW,
     updateFrameConfig,
     updateSpotlightConfig,

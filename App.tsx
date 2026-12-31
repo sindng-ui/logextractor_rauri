@@ -225,9 +225,23 @@ const AppContent: React.FC = () => {
   const handleOpenSettings = React.useCallback(() => setIsSettingsOpen(true), []);
   const handleCloseAppsLauncher = React.useCallback(() => setIsAppsLauncherOpen(false), []);
 
-  // Focus Mode State (F11)
+  // Focus Mode State (F11 / Snap Studio Presentation)
   const [isFocusMode, setIsFocusMode] = useState(false);
-  const toggleFocusMode = React.useCallback(() => setIsFocusMode(prev => !prev), []);
+  const setFocusMode = React.useCallback((active: boolean) => {
+    setIsFocusMode(active);
+    if (window.electronAPI?.toggleFullscreen) {
+      Promise.resolve(window.electronAPI.toggleFullscreen(active)).catch(() => {});
+    }
+  }, []);
+  const toggleFocusMode = React.useCallback(() => {
+    setIsFocusMode((prev) => {
+      const next = !prev;
+      if (window.electronAPI?.toggleFullscreen) {
+        Promise.resolve(window.electronAPI.toggleFullscreen(next)).catch(() => {});
+      }
+      return next;
+    });
+  }, []);
 
   // Zoom Level State
   const [zoomFactor, setZoomFactor] = useState<number>(1);
@@ -443,6 +457,7 @@ const AppContent: React.FC = () => {
     setDefaultOutputFolder,
     isFocusMode,
     toggleFocusMode,
+    setFocusMode,
     ambientMood,
     setAmbientMood,
     netTrafficSettings,
@@ -468,6 +483,7 @@ const AppContent: React.FC = () => {
     defaultOutputFolder,
     isFocusMode,
     toggleFocusMode,
+    setFocusMode,
     ambientMood,
     netTrafficSettings,
     configActiveTab,
@@ -572,17 +588,13 @@ const AppContent: React.FC = () => {
 
       if (e.key === 'F11') {
         e.preventDefault();
-        const nextState = !isFocusMode;
-        setIsFocusMode(nextState);
-        if (window.electronAPI?.toggleFullscreen) {
-          window.electronAPI.toggleFullscreen(nextState);
-        }
+        setFocusMode(!isFocusMode);
       }
     };
 
     window.addEventListener('keydown', handleGlobalKeyDown, { capture: true });
     return () => window.removeEventListener('keydown', handleGlobalKeyDown, { capture: true });
-  }, [isFocusMode, activePluginId]);
+  }, [isFocusMode, activePluginId, setFocusMode]);
 
   useEffect(() => {
     if (window.electronAPI?.setZoomFactor) {

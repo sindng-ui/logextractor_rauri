@@ -428,6 +428,10 @@ export function createTauriElectronAPI() {
             return await invoke('open_external', { target: url });
         },
 
+        pickFolder: async (): Promise<string | null> => {
+            return await invoke<string | null>('pick_folder');
+        },
+
         getAppPath: async (): Promise<string> => {
             return await invoke<string>('get_app_path');
         },

@@ -1,0 +1,49 @@
+================================================================================
+HappyTool Tauri - Snap Studio Slide Deck + F5 Viewer + Export Suite Test Results
+Date: 2026-12-31 (Post Final Performance / Memory / Re-render / Regression Hardening)
+================================================================================
+
+1. Snap Studio & Slide Deck Focused Test Run (6/6 files, 31/31 tests PASS)
+--------------------------------------------------------------------------------
+Command:
+  npx vitest run test/screenshotAnnotator.test.ts test/components/AnnotatorSdbCapture.test.tsx test/snapDeckStorage.test.ts test/snapSlideCache.test.ts test/snapDeckExport.test.ts test/components/SnapDeckWorkflow.test.tsx
+
+Results:
+  PASS  test/screenshotAnnotator.test.ts              (10 tests) 26ms
+  PASS  test/components/AnnotatorSdbCapture.test.tsx  (4 tests)  80ms
+  PASS  test/snapDeckStorage.test.ts                  (5 tests)  17ms
+  PASS  test/snapSlideCache.test.ts                   (4 tests)  29ms
+  PASS  test/snapDeckExport.test.ts                   (5 tests)  3ms
+  PASS  test/components/SnapDeckWorkflow.test.tsx     (3 tests)  101ms
+
+  Test Files  6 passed (6)
+       Tests  31 passed (31)
+    Duration  6.08s
+
+2. Hardening Fixes Verified by Regression Tests
+--------------------------------------------------------------------------------
+  - [BUG-1] SnapDeckExportModal: Split modal reset effect ([isOpen] only) from
+    Escape handler + unmount AbortController cleanup -> [Open Folder] banner
+    remains visible after PNG folder export finishes (verified in SnapDeckWorkflow).
+  - [BUG-2] Atomic setBaseAndCompare: Compare creation & Before/After swap now
+    push 1 atomic Undo entry -> single Ctrl+Z restores both images (verified).
+  - [BUG-3] SnapSlideCache in-flight race guard: invalidate() during pending
+    getOrLoadDoc() prevents stale doc re-population (verified in snapSlideCache.test).
+  - [CPU-1 + Rapid-Switch Race] lastPersistedDocRef + synchronous docRef sync:
+    Clean slide switching executes 0 canvas renders & 0 IndexedDB writes, and
+    rapid sub-16ms slide clicks never cross-contaminate adjacent slides (verified).
+  - [PERF-1] Stabilized callbacks in index.tsx, useAnnotatorDeckActions.ts, and
+    memoized slideIds in SnapDeckPanel.tsx -> React.memo restored across all
+    SnapSlideCards & 0 spurious window keydown listener re-binds.
+  - [PERF-2 / CPU-2 / MEM-1] Presentation Viewer: activeSlideId-isolated slide
+    load, destructured stable keydown deps, 250ms HUD timer throttle, explicit
+    GPU canvas (width=0, height=0) & overlayCacheRef pruning on slide change/unmount.
+
+3. Build, Rust & Guardrail Checks
+--------------------------------------------------------------------------------
+  - `npm run build` (Vite 6.4.5): PASS (`✓ built in 4.49s`, 2936 modules).
+  - `cargo check --manifest-path src-tauri/Cargo.toml`: PASS (`pick_folder` OK).
+  - Zero-Blur grep (`backdrop-blur|backdrop-filter|filter:\s*blur`): 0 matches.
+  - Max file line count in Snap Studio: 676 lines (existing useAnnotatorCanvasInteraction),
+    index.tsx 640 lines, useSnapDeck.ts 540 lines — 0 files near 900-line ceiling.
+================================================================================

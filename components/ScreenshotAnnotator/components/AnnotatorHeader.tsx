@@ -8,11 +8,14 @@ import {
   FileUp,
   Frame,
   History,
+  Layers,
   LayoutGrid,
   Loader2,
   MonitorSmartphone,
+  Play,
   Redo2,
   RotateCw,
+  Share2,
   Trash2,
   Undo2,
 } from 'lucide-react';
@@ -26,6 +29,11 @@ interface AnnotatorHeaderProps {
   isFrameOpen: boolean;
   isHistoryOpen: boolean;
   historyCount: number;
+  isDeckMode: boolean;
+  isDeckPanelOpen: boolean;
+  slideCount: number;
+  deckCount: number;
+  canPresent: boolean;
   showSdbCapture: boolean;
   isSdbPopoverOpen: boolean;
   isSdbCapturing: boolean;
@@ -35,6 +43,9 @@ interface AnnotatorHeaderProps {
   onRedo: () => void;
   onRotateClockwise: () => void;
   onToggleFramePopover: () => void;
+  onToggleSlides: () => void;
+  onStartPresentation: () => void;
+  onOpenExportDeck: () => void;
   onToggleHistory: () => void;
   onTriggerSdbCapture: () => void;
   onToggleSdbPopover: () => void;
@@ -55,6 +66,11 @@ const AnnotatorHeader: React.FC<AnnotatorHeaderProps> = ({
   isFrameOpen,
   isHistoryOpen,
   historyCount,
+  isDeckMode,
+  isDeckPanelOpen,
+  slideCount,
+  deckCount,
+  canPresent,
   showSdbCapture,
   isSdbPopoverOpen,
   isSdbCapturing,
@@ -64,6 +80,9 @@ const AnnotatorHeader: React.FC<AnnotatorHeaderProps> = ({
   onRedo,
   onRotateClockwise,
   onToggleFramePopover,
+  onToggleSlides,
+  onStartPresentation,
+  onOpenExportDeck,
   onToggleHistory,
   onTriggerSdbCapture,
   onToggleSdbPopover,
@@ -161,19 +180,68 @@ const AnnotatorHeader: React.FC<AnnotatorHeaderProps> = ({
 
         <button
           type="button"
+          onClick={onToggleSlides}
+          className={`h-8 px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors active:scale-95 ${
+            isDeckMode && isDeckPanelOpen
+              ? 'bg-indigo-600/90 border-indigo-400/50 text-white'
+              : isDeckMode
+                ? 'bg-indigo-950/80 border-indigo-500/40 text-indigo-200 hover:bg-indigo-900'
+                : 'bg-slate-800/90 hover:bg-slate-700 border-white/10 text-slate-300 hover:text-white'
+          }`}
+          title={
+            isDeckMode
+              ? 'Toggle Slide Deck Rail'
+              : 'Start Slide Deck Sequence Mode (paste slides in order)'
+          }
+        >
+          <Layers size={13} />
+          <span>Slides</span>
+          {isDeckMode && slideCount > 0 && (
+            <span className="h-[18px] px-1.5 rounded bg-white/15 text-[10px] font-mono leading-none inline-flex items-center justify-center">
+              {slideCount}
+            </span>
+          )}
+        </button>
+
+        {canPresent && (
+          <button
+            type="button"
+            onClick={onStartPresentation}
+            className="h-8 px-2.5 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 border border-emerald-400/40 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors active:scale-95"
+            title="Start Fullscreen Presentation Viewer (F5 · Shift+F5 from current)"
+          >
+            <Play size={12} fill="currentColor" />
+            <span className="hidden xl:inline">Present</span>
+          </button>
+        )}
+
+        {isDeckMode && slideCount > 0 && (
+          <button
+            type="button"
+            onClick={onOpenExportDeck}
+            className="h-8 px-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-white/10 text-indigo-200 hover:text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors active:scale-95"
+            title="Export Deck (HTML Slideshow / PDF / PNG Folder / .snapdeck.json)"
+          >
+            <Share2 size={13} />
+            <span className="hidden xl:inline">Export</span>
+          </button>
+        )}
+
+        <button
+          type="button"
           onClick={onToggleHistory}
           className={`h-8 px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors active:scale-95 ${
             isHistoryOpen
               ? 'bg-indigo-600/90 border-indigo-400/50 text-white'
               : 'bg-slate-800/90 hover:bg-slate-700 border-white/10 text-slate-300 hover:text-white'
           }`}
-          title="Recent Captures History"
+          title="History & Saved Decks Library"
         >
           <History size={13} />
-          <span>History</span>
-          {historyCount > 0 && (
+          <span className="hidden lg:inline">Library</span>
+          {(historyCount > 0 || deckCount > 0) && (
             <span className="h-[18px] px-1.5 rounded bg-white/15 text-[10px] font-mono leading-none inline-flex items-center justify-center">
-              {historyCount}
+              {historyCount + deckCount}
             </span>
           )}
         </button>

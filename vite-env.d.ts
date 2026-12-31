@@ -62,6 +62,7 @@ interface ElectronAPI {
     // File Path Helper
     getFilePath?: (file: File) => string;
     selectLogFile?: () => Promise<string | null>;
+    pickFolder?: () => Promise<string | null>;
 
     // --- CLI IPC ---
     onCliCommand: (callback: (data: any) => void) => () => void;

@@ -189,6 +189,7 @@ pub fn run() {
             file_io::save_file_direct,
             file_io::append_file_direct,
             file_io::select_log_file,
+            file_io::pick_folder,
             log_engine::index_log_file,
             log_engine::index_log_file_meta,
             log_engine::evict_log_cache,

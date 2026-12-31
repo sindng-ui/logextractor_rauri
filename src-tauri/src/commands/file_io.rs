@@ -377,3 +377,9 @@ pub async fn select_log_file() -> Result<Option<String>, String> {
         .await;
     Ok(handle.map(|h| h.path().to_string_lossy().to_string()))
 }
+
+#[tauri::command]
+pub async fn pick_folder() -> Result<Option<String>, String> {
+    let handle = rfd::AsyncFileDialog::new().pick_folder().await;
+    Ok(handle.map(|h| h.path().to_string_lossy().to_string()))
+}

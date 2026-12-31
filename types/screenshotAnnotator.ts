@@ -1,3 +1,5 @@
+import type { SlideCompareConfig } from './snapDeck';
+
 export type AnnotatorTool =
   | 'select'
   | 'rect'
@@ -28,7 +30,7 @@ export type TextVariant = 'border' | 'pill' | 'outline';
 export type ArrowHeadMode = 'end' | 'both';
 export type MosaicMode = 'pixelate' | 'solid';
 export type CutoutStyle = 'zigzag' | 'wave' | 'gap';
-export type StitchMode = 'replace' | 'right' | 'below' | 'overlay';
+export type StitchMode = 'replace' | 'right' | 'below' | 'overlay' | 'slide' | 'compare';
 
 interface BaseAnnotation {
   id: string;
@@ -184,6 +186,7 @@ export interface AnnotatorDocument {
   frameConfig: FrameConfig;
   spotlightConfig: SpotlightConfig;
   nextStepNumber: number;
+  compare?: SlideCompareConfig;
 }
 
 export interface AnnotatorHistoryMeta {

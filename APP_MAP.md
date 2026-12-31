@@ -10,7 +10,7 @@ Welcome to the architectural map of **HappyTool Tauri** (Tauri 2.0 Standalone Hi
 - **Workers & Engine**: Rust WebAssembly (`happy_filter_bg.wasm`) + 8 Dedicated Web Workers (`workers/`, including `JsonBeautify.worker.ts`) + `SharedArrayBuffer` (COOP/COEP + WebView2 `additionalBrowserArgs`)
 - **Desktop Native Core (Tauri 2.0 Rust)**:
   - `src-tauri/src/lib.rs`, `src-tauri/src/main.rs`
-  - `src-tauri/src/commands/file_io.rs` (Zero-Copy `tauri::ipc::Response` 50MB Segment Reader with 15s File Handle Pooling)
+  - `src-tauri/src/commands/file_io.rs` (Zero-Copy `tauri::ipc::Response` 50MB Segment Reader with 15s File Handle Pooling, `save_binary_file`, and native `pick_folder`)
   - `src-tauri/src/commands/window_os.rs` (Window State Persistence, Native WebView2 Zoom, Clipboard, Opener, Frameless Controls)
   - `src-tauri/src/commands/settings_cli.rs` (Settings Sync, SDB Command Runner, Headless CLI Mode)
   - `src-tauri/src/commands/stream_engine.rs`, `stream_sdb.rs`, `stream_ssh.rs`, `stream_serial.rs` (Native Rust SDB/SSH/Serial live streaming with `LogBatchEmitter` 20ms batching, `clear_gen: AtomicU64` generation-based uninterrupted live screen clear, UTF-8 streaming decoder, and Socket.IO fallback spawner)

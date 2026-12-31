@@ -1,26 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useToast } from '../../contexts/ToastContext';
 import { isTauriEnvironment } from '../../utils/tauriBridge';
-import {
-  AnnotatorTool,
-  OverlayImageAnnotation,
-  StitchMode,
-} from '../../types/screenshotAnnotator';
-import { cloneAnnotation, computeDocumentLayout, translateAnnotation } from '../../utils/annotatorGeometry';
-import { clearAnnotatorRenderCaches } from '../../utils/annotatorCanvasRenderer';
-import {
-  blobToDataUrl,
-  canvasToBlob,
-  createSampleScreenshotDataUrl,
-  loadImageElement,
-  renderDocumentToExportCanvas,
-  rgbaToDataUrl,
-  stitchImages,
-} from '../../utils/annotatorImageOps';
-import { generateUUID } from '../../utils/uuid';
+import { AnnotatorTool } from '../../types/screenshotAnnotator';
+import { IncomingSnapImage } from '../../types/snapDeck';
+import { computeDocumentLayout } from '../../utils/annotatorGeometry';
 import { useAnnotatorState } from './hooks/useAnnotatorState';
 import { useAnnotatorCanvasInteraction } from './hooks/useAnnotatorCanvasInteraction';
 import { useAnnotatorSdbCapture } from './hooks/useAnnotatorSdbCapture';
+import { useAnnotatorMediaIO } from './hooks/useAnnotatorMediaIO';
+import { useAnnotatorShortcuts } from './hooks/useAnnotatorShortcuts';
+import { useAnnotatorImageDecoding } from './hooks/useAnnotatorImageDecoding';
+import { useAnnotatorDeckActions } from './hooks/useAnnotatorDeckActions';
+import { useSnapDeck } from './hooks/useSnapDeck';
 import AnnotatorHeader from './components/AnnotatorHeader';
 import AnnotatorToolRail from './components/AnnotatorToolRail';
 import AnnotatorStyleBar from './components/AnnotatorStyleBar';
@@ -29,28 +20,17 @@ import AnnotatorEmptyState from './components/AnnotatorEmptyState';
 import AnnotatorFramePopover from './components/AnnotatorFramePopover';
 import AnnotatorSdbPopover from './components/AnnotatorSdbPopover';
 import AnnotatorStitchModal from './components/AnnotatorStitchModal';
-import AnnotatorHistoryDrawer from './components/AnnotatorHistoryDrawer';
+import AnnotatorHistoryDrawer, { DrawerTab } from './components/AnnotatorHistoryDrawer';
+import SnapDeckPanel from './components/SnapDeckPanel';
+import SnapCompareControlBar from './components/SnapCompareControlBar';
+import SnapPresentationViewer from './components/SnapPresentationViewer';
+import SnapDeckExportModal from './components/SnapDeckExportModal';
 
 interface ScreenshotAnnotatorProps {
   isActive?: boolean;
   onOpenApps?: () => void;
   onAppReady?: () => void;
 }
-
-const TOOL_KEY_MAP: Record<string, AnnotatorTool> = {
-  KeyV: 'select',
-  Digit1: 'rect',
-  Digit2: 'ellipse',
-  Digit3: 'arrow',
-  Digit4: 'step',
-  Digit5: 'text',
-  Digit6: 'highlighter',
-  Digit7: 'mosaic',
-  Digit8: 'freehand',
-  KeyS: 'spotlight',
-  KeyX: 'cutout',
-  KeyC: 'crop',
-};
 
 const ScreenshotAnnotator: React.FC<ScreenshotAnnotatorProps> = ({
   isActive = true,
@@ -59,26 +39,53 @@ const ScreenshotAnnotator: React.FC<ScreenshotAnnotatorProps> = ({
 }) => {
   const { addToast } = useToast();
   const fileInputRef = useRef<HTMLInputElement>(null);
-
-  const baseImgRef = useRef<HTMLImageElement | null>(null);
-  const overlayCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
-  const [baseImgVersion, setBaseImgVersion] = useState(0);
+  const deckPackageInputRef = useRef<HTMLInputElement>(null);
+  const pendingFileTargetRef = useRef<((img: IncomingSnapImage) => Promise<void>) | null>(null);
 
   const [isFrameOpen, setIsFrameOpen] = useState(false);
   const [isSdbPopoverOpen, setIsSdbPopoverOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>('history');
   const [isDraggingFile, setIsDraggingFile] = useState(false);
-  const [pendingIncoming, setPendingIncoming] = useState<{
-    dataUrl: string;
-    width: number;
-    height: number;
-    title?: string;
-  } | null>(null);
+  const [isComparePreview, setIsComparePreview] = useState(false);
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [presentationState, setPresentationState] = useState({ open: false, startIndex: 0 });
+  const [pendingIncoming, setPendingIncoming] = useState<IncomingSnapImage | null>(null);
+
+  const clearComparePreview = useCallback(() => setIsComparePreview(false), []);
+
+  const baseImgRef = useRef<HTMLImageElement | null>(null);
+  const beforeImgRef = useRef<HTMLImageElement | null>(null);
+  const overlayCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const comparePreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const state = useAnnotatorState(baseImgRef, overlayCacheRef);
   const { doc } = state;
 
-  // Signal curtain reveal once recent history metadata finishes hydrating
+  const mediaRefs = useAnnotatorImageDecoding(doc, isComparePreview, clearComparePreview, {
+    baseImgRef,
+    beforeImgRef,
+    overlayCacheRef,
+    comparePreviewCanvasRef,
+  });
+
+  const deck = useSnapDeck({
+    doc: state.doc,
+    docTitle: state.docTitle,
+    baseImgRef,
+    beforeImgRef,
+    overlayCacheRef,
+    savedFrameConfig: state.savedFrameConfig,
+    savedSpotlightConfig: state.savedSpotlightConfig,
+    loadExternalDocument: state.loadExternalDocument,
+    setSuppressHistory: state.setSuppressHistory,
+    replaceBaseImageWithMode: state.replaceBaseImageWithMode,
+    updateCompareConfig: state.updateCompareConfig,
+    setBaseAndCompare: state.setBaseAndCompare,
+    clearDocument: state.clearDocument,
+    addToast,
+  });
+
   const readyNotifiedRef = useRef(false);
   useEffect(() => {
     if (readyNotifiedRef.current || !onAppReady || !state.isHistoryLoaded) return;
@@ -94,68 +101,18 @@ const ScreenshotAnnotator: React.FC<ScreenshotAnnotatorProps> = ({
     };
   }, [state.isHistoryLoaded, onAppReady]);
 
-  // Decode base image whenever doc.baseDataUrl changes
   useEffect(() => {
-    if (!doc?.baseDataUrl) {
-      baseImgRef.current = null;
-      clearAnnotatorRenderCaches();
-      setBaseImgVersion((v) => v + 1);
-      return;
+    if (!isActive && presentationState.open) {
+      setPresentationState({ open: false, startIndex: 0 });
     }
-    let cancelled = false;
-    loadImageElement(doc.baseDataUrl)
-      .then((img) => {
-        if (!cancelled) {
-          baseImgRef.current = img;
-          setBaseImgVersion((v) => v + 1);
-        }
-      })
-      .catch((err) => {
-        console.error('[SnapStudio] Failed to decode base image:', err);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [doc?.baseDataUrl]);
-
-  // Decode any overlay sticker images lazily into overlayCacheRef
-  useEffect(() => {
-    if (!doc) return;
-    let cancelled = false;
-    const overlays = doc.annotations.filter(
-      (a): a is OverlayImageAnnotation => a.type === 'overlayImage'
-    );
-    for (const ov of overlays) {
-      if (!overlayCacheRef.current.has(ov.dataUrl)) {
-        loadImageElement(ov.dataUrl)
-          .then((img) => {
-            if (!cancelled) {
-              overlayCacheRef.current.set(ov.dataUrl, img);
-              setBaseImgVersion((v) => v + 1);
-            }
-          })
-          .catch(() => {});
-      }
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [doc]);
-
-  // Cleanup GPU scratch/frame caches on unmount
-  useEffect(() => {
-    return () => {
-      clearAnnotatorRenderCaches();
-      overlayCacheRef.current.clear();
-    };
-  }, []);
+  }, [isActive, presentationState.open]);
 
   const interaction = useAnnotatorCanvasInteraction({
-    isActive,
+    isActive: isActive && !presentationState.open,
     doc,
-    baseImgRef,
-    overlayCacheRef,
-    baseImgVersion,
+    baseImgRef: mediaRefs.baseImgRef,
+    overlayCacheRef: mediaRefs.overlayCacheRef,
+    baseImgVersion: mediaRefs.baseImgVersion,
     tool: state.tool,
     style: state.style,
     selectedId: state.selectedId,
@@ -167,54 +124,53 @@ const ScreenshotAnnotator: React.FC<ScreenshotAnnotatorProps> = ({
     onSetCropRect: state.setCropRect,
   });
 
-  const handleIncomingImage = useCallback(
-    async (dataUrl: string, title?: string) => {
-      try {
-        const img = await loadImageElement(dataUrl);
-        if (!doc) {
-          await state.loadNewDocument(dataUrl, img.naturalWidth, img.naturalHeight, title);
-          addToast(`Loaded ${img.naturalWidth}×${img.naturalHeight} capture`, 'success');
-        } else {
-          setPendingIncoming({
-            dataUrl,
-            width: img.naturalWidth,
-            height: img.naturalHeight,
-            title,
-          });
-        }
-      } catch {
-        addToast('Failed to load image', 'error');
-      }
-    },
-    [doc, state, addToast]
-  );
+  const pasteFnRef = useRef<
+    (customTarget?: (img: IncomingSnapImage) => Promise<void>) => Promise<boolean>
+  >(async () => false);
+  const triggerSdbRef = useRef<() => void>(() => {});
 
-  const handleSdbCaptured = useCallback(
-    async (dataUrl: string, title: string, forceReplace: boolean) => {
-      if (!doc || forceReplace) {
-        try {
-          const img = await loadImageElement(dataUrl);
-          await state.loadNewDocument(dataUrl, img.naturalWidth, img.naturalHeight, title);
-          addToast(`Captured ${img.naturalWidth}×${img.naturalHeight} (${title})`, 'success');
-        } catch {
-          addToast('Failed to decode captured SDB screenshot', 'error');
-        }
-        return;
-      }
-      await handleIncomingImage(dataUrl, title);
-    },
-    [doc, state, addToast, handleIncomingImage]
-  );
+  const actions = useAnnotatorDeckActions({
+    doc,
+    baseImgRef: mediaRefs.baseImgRef,
+    state,
+    deck,
+    pendingIncoming,
+    setPendingIncoming,
+    setIsComparePreview,
+    setIsHistoryOpen,
+    setPresentationState,
+    pendingFileTargetRef,
+    fileInputRef,
+    pasteFromClipboard: useCallback((target) => pasteFnRef.current(target), []),
+    triggerSdbCapture: useCallback(() => triggerSdbRef.current(), []),
+    addToast,
+  });
 
-  const handleSdbError = useCallback(() => {
-    setIsSdbPopoverOpen(true);
-  }, []);
+  const mediaIO = useAnnotatorMediaIO({
+    isActive,
+    isPresentationOpen: presentationState.open,
+    isEditingText: Boolean(interaction.editingText),
+    doc,
+    baseImgRef: mediaRefs.baseImgRef,
+    beforeImgRef: mediaRefs.beforeImgRef,
+    overlayCacheRef: mediaRefs.overlayCacheRef,
+    onIncomingImage: actions.handleIncomingImage,
+    onIncomingImagesBulk: deck.appendSlidesBulk,
+    onImportDeckPackageText: actions.handleImportDeckPackageText,
+    onPersistSingleHistory: () => {
+      if (!deck.isDeckMode) void state.persistCurrentToHistory();
+    },
+    setIsDraggingFile,
+    addToast,
+  });
+  pasteFnRef.current = mediaIO.handlePasteFromClipboard;
 
   const sdbCapture = useAnnotatorSdbCapture({
-    onCaptured: handleSdbCaptured,
+    onCaptured: actions.handleSdbCaptured,
     addToast,
-    onCaptureError: handleSdbError,
+    onCaptureError: () => setIsSdbPopoverOpen(true),
   });
+  triggerSdbRef.current = sdbCapture.triggerCapture;
 
   const isSdbAvailable =
     isTauriEnvironment() || typeof window.electronAPI?.captureSdbScreen === 'function';
@@ -225,389 +181,80 @@ const ScreenshotAnnotator: React.FC<ScreenshotAnnotatorProps> = ({
     return 'Auto-detect';
   }, [sdbCapture.settings.deviceId, sdbCapture.settings.autoConnectIp]);
 
-  const handleStitchChoice = useCallback(
-    async (mode: StitchMode) => {
-      const incoming = pendingIncoming;
-      setPendingIncoming(null);
-      if (!incoming) return;
+  const canPresent = deck.isDeckMode ? deck.slides.length > 0 : Boolean(doc);
 
-      if (mode === 'replace' || !doc || !baseImgRef.current) {
-        await state.loadNewDocument(incoming.dataUrl, incoming.width, incoming.height, incoming.title);
-        addToast('Replaced canvas (previous work saved to History)', 'info');
-        return;
-      }
+  // Stable UI callbacks so React.memo panels & global shortcut listeners do not re-render/re-bind
+  const activeSlideIdRef = useRef(deck.activeSlideId);
+  activeSlideIdRef.current = deck.activeSlideId;
+  const isDeckModeRef = useRef(deck.isDeckMode);
+  isDeckModeRef.current = deck.isDeckMode;
+  const docRef = useRef(doc);
+  docRef.current = doc;
+  const docTitleRef = useRef(state.docTitle);
+  docTitleRef.current = state.docTitle;
 
-      if (mode === 'overlay') {
-        const maxW = Math.min(incoming.width, Math.round(doc.width * 0.55));
-        const scale = maxW / Math.max(1, incoming.width);
-        const w = Math.max(40, Math.round(incoming.width * scale));
-        const h = Math.max(40, Math.round(incoming.height * scale));
-        const overlay: OverlayImageAnnotation = {
-          id: generateUUID(),
-          type: 'overlayImage',
-          x: Math.round((doc.width - w) / 2),
-          y: Math.round((doc.height - h) / 2),
-          w,
-          h,
-          dataUrl: incoming.dataUrl,
-          color: '#ffffff',
-          strokeWidth: 1,
-        };
-        state.addAnnotation(overlay);
-        state.setTool('select');
-        addToast('Added as movable overlay sticker', 'success');
-        return;
-      }
-
-      try {
-        const incImg = await loadImageElement(incoming.dataUrl);
-        const stitched = stitchImages(baseImgRef.current, incImg, mode);
-        state.replaceBaseImage(stitched.dataUrl, stitched.width, stitched.height);
-        addToast(
-          mode === 'right'
-            ? `Stitched side-by-side (${stitched.width}×${stitched.height})`
-            : `Stitched vertically (${stitched.width}×${stitched.height})`,
-          'success'
-        );
-      } catch {
-        addToast('Failed to stitch images', 'error');
-      }
+  const handleCloseFramePopover = useCallback(() => setIsFrameOpen(false), []);
+  const handleCloseSdbPopover = useCallback(() => setIsSdbPopoverOpen(false), []);
+  const handleOpenExportModal = useCallback(() => setIsExportModalOpen(true), []);
+  const handleOpenFilePicker = useCallback(() => {
+    pendingFileTargetRef.current = null;
+    fileInputRef.current?.click();
+  }, []);
+  const handleCancelPendingTarget = useCallback(() => {
+    deck.setPendingReplaceSlideId(null);
+    deck.setPendingCompareSlideId(null);
+  }, [deck.setPendingReplaceSlideId, deck.setPendingCompareSlideId]);
+  const handleToggleSlides = useCallback(() => {
+    if (!isDeckModeRef.current) void deck.promoteCurrentDocToDeck(docRef.current, docTitleRef.current);
+    else deck.setIsDeckPanelOpen((v) => !v);
+  }, [deck.promoteCurrentDocToDeck, deck.setIsDeckPanelOpen]);
+  const handlePresentFromStart = useCallback(() => {
+    void actions.handleStartPresentation(false);
+  }, [actions.handleStartPresentation]);
+  const handlePasteFromUi = useCallback(() => {
+    void mediaIO.handlePasteFromClipboard();
+  }, [mediaIO.handlePasteFromClipboard]);
+  const handleReplaceActiveSlideShortcut = useCallback(() => {
+    if (activeSlideIdRef.current) actions.handleReplaceSlideFromClipboard(activeSlideIdRef.current);
+  }, [actions.handleReplaceSlideFromClipboard]);
+  const handleMoveActiveSlideShortcut = useCallback(
+    (delta: -1 | 1) => {
+      if (activeSlideIdRef.current) void deck.moveSlideByOffset(activeSlideIdRef.current, delta);
     },
-    [pendingIncoming, doc, state, addToast]
+    [deck.moveSlideByOffset]
   );
 
-  const handlePasteFromClipboard = useCallback(async () => {
-    // 1. Tauri Native arboard zero-copy RGBA read (fastest & permission-free)
-    if (window.electronAPI?.readImageFromClipboard) {
-      try {
-        const nativeImg = await window.electronAPI.readImageFromClipboard();
-        if (nativeImg) {
-          const dataUrl = rgbaToDataUrl(nativeImg.width, nativeImg.height, nativeImg.rgba);
-          await handleIncomingImage(dataUrl);
-          return;
-        }
-      } catch (err) {
-        console.warn('[SnapStudio] Native clipboard read failed, trying web fallback:', err);
-      }
-    }
-
-    // 2. Web Clipboard API fallback
-    if (navigator.clipboard?.read) {
-      try {
-        const items = await navigator.clipboard.read();
-        for (const item of items) {
-          const imgType = item.types.find((t) => t.startsWith('image/'));
-          if (imgType) {
-            const blob = await item.getType(imgType);
-            const dataUrl = await blobToDataUrl(blob);
-            await handleIncomingImage(dataUrl);
-            return;
-          }
-        }
-      } catch {
-        // permission denied or unsupported
-      }
-    }
-
-    addToast('No image found in clipboard. Capture with Win+Shift+S first!', 'warning');
-  }, [handleIncomingImage, addToast]);
-
-  const handleCopyImage = useCallback(async () => {
-    if (!doc || !baseImgRef.current) return;
-    try {
-      const exportCanvas = renderDocumentToExportCanvas(doc, baseImgRef.current, overlayCacheRef.current);
-
-      // 1. Tauri Native zero-copy RGBA clipboard write
-      if (window.electronAPI?.copyImageToClipboard) {
-        const ctx = exportCanvas.getContext('2d');
-        if (ctx) {
-          const imgData = ctx.getImageData(0, 0, exportCanvas.width, exportCanvas.height);
-          const res = await window.electronAPI.copyImageToClipboard(
-            exportCanvas.width,
-            exportCanvas.height,
-            imgData.data
-          );
-          if (res?.status === 'success') {
-            addToast(`Copied ${exportCanvas.width}×${exportCanvas.height} to clipboard!`, 'success');
-            state.persistCurrentToHistory();
-            return;
-          }
-        }
-      }
-
-      // 2. Browser ClipboardItem PNG fallback
-      if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
-        const blob = await canvasToBlob(exportCanvas, 'image/png');
-        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-        addToast(`Copied ${exportCanvas.width}×${exportCanvas.height} to clipboard!`, 'success');
-        state.persistCurrentToHistory();
-        return;
-      }
-
-      addToast('Clipboard image write is not supported in this browser context', 'error');
-    } catch (err) {
-      console.error('[SnapStudio] Copy failed:', err);
-      addToast('Failed to copy image to clipboard', 'error');
-    }
-  }, [doc, addToast, state]);
-
-  const handleSaveImage = useCallback(async () => {
-    if (!doc || !baseImgRef.current) return;
-    try {
-      const exportCanvas = renderDocumentToExportCanvas(doc, baseImgRef.current, overlayCacheRef.current);
-      const blob = await canvasToBlob(exportCanvas, 'image/png');
-      const now = new Date();
-      const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
-      const defaultName = `snap_${stamp}.png`;
-
-      if (window.electronAPI?.saveBinaryFile) {
-        const bytes = new Uint8Array(await blob.arrayBuffer());
-        const res = await window.electronAPI.saveBinaryFile(bytes, {
-          defaultName,
-          filterName: 'PNG Image',
-          extensions: ['png'],
-        });
-        if (res.status === 'success') {
-          addToast('Saved PNG image', 'success');
-        }
-        return;
-      }
-
-      // Browser download fallback
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = defaultName;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      addToast(`Downloaded ${defaultName}`, 'success');
-    } catch {
-      addToast('Failed to save PNG image', 'error');
-    }
-  }, [doc, addToast]);
-
-  const handleLoadSample = useCallback(async () => {
-    const sample = createSampleScreenshotDataUrl();
-    await state.loadNewDocument(sample.dataUrl, sample.width, sample.height, 'Edge Hub Diagnostics Sample');
-    addToast('Sample screenshot loaded — try Arrow (3), Step (4), Mosaic (7), Spotlight (S)!', 'info');
-  }, [state, addToast]);
-
-  const handleFileSelected = useCallback(
-    async (file: File) => {
-      if (!file.type.startsWith('image/')) {
-        addToast('Please drop or select an image file (PNG/JPG/WebP)', 'warning');
-        return;
-      }
-      const dataUrl = await blobToDataUrl(file);
-      await handleIncomingImage(dataUrl, file.name.replace(/\.[^.]+$/, ''));
-    },
-    [handleIncomingImage, addToast]
-  );
-
-  // Global paste listener (active only when Snap Studio is visible)
-  useEffect(() => {
-    if (!isActive) return;
-    const onPaste = async (e: ClipboardEvent) => {
-      if (interaction.editingText) return;
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
-
-      const items = e.clipboardData?.items;
-      if (items) {
-        for (let i = 0; i < items.length; i++) {
-          if (items[i].type.startsWith('image/')) {
-            const file = items[i].getAsFile();
-            if (file) {
-              e.preventDefault();
-              const dataUrl = await blobToDataUrl(file);
-              await handleIncomingImage(dataUrl);
-              return;
-            }
-          }
-        }
-      }
-      // Fallback to native arboard reader (handles Windows Snipping Tool DIB formats reliably)
-      e.preventDefault();
-      await handlePasteFromClipboard();
-    };
-
-    window.addEventListener('paste', onPaste);
-    return () => window.removeEventListener('paste', onPaste);
-  }, [isActive, interaction.editingText, handleIncomingImage, handlePasteFromClipboard]);
-
-  // Tauri native OS image drag-and-drop support (active only when Snap Studio is visible)
-  const isActiveRef = useRef(isActive);
-  isActiveRef.current = isActive;
-  const handleIncomingRef = useRef(handleIncomingImage);
-  handleIncomingRef.current = handleIncomingImage;
-
-  useEffect(() => {
-    if (!isTauriEnvironment()) return;
-    let unlisten: (() => void) | null = null;
-    let cancelled = false;
-
-    const MIME_BY_EXT: Record<string, string> = {
-      png: 'image/png',
-      jpg: 'image/jpeg',
-      jpeg: 'image/jpeg',
-      webp: 'image/webp',
-      gif: 'image/gif',
-      bmp: 'image/bmp',
-    };
-
-    import('@tauri-apps/api/webview')
-      .then(({ getCurrentWebview }) =>
-        getCurrentWebview().onDragDropEvent(async (event) => {
-          if (cancelled || !isActiveRef.current) return;
-          const payload = event.payload;
-          if (payload.type === 'enter' || payload.type === 'over') {
-            setIsDraggingFile(true);
-            return;
-          }
-          if (payload.type === 'leave') {
-            setIsDraggingFile(false);
-            return;
-          }
-          if (payload.type === 'drop') {
-            setIsDraggingFile(false);
-            const path = payload.paths?.[0];
-            if (!path || !window.electronAPI?.getFileSize || !window.electronAPI?.readFileSegment) return;
-            const ext = path.split('.').pop()?.toLowerCase() ?? '';
-            const mime = MIME_BY_EXT[ext];
-            if (!mime) {
-              addToast('Unsupported file type. Drop PNG/JPG/WebP/BMP image.', 'warning');
-              return;
-            }
-            try {
-              const size = await window.electronAPI.getFileSize(path);
-              if (size <= 0 || size > 32 * 1024 * 1024) {
-                addToast('Image file is empty or exceeds 32MB limit', 'warning');
-                return;
-              }
-              const bytes = await window.electronAPI.readFileSegment({ path, start: 0, end: size });
-              const dataUrl = await blobToDataUrl(new Blob([bytes.buffer as ArrayBuffer], { type: mime }));
-              const fileName = path.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') ?? 'Dropped Image';
-              await handleIncomingRef.current(dataUrl, fileName);
-            } catch {
-              addToast('Failed to load dropped image file', 'error');
-            }
-          }
-        })
-      )
-      .then((fn) => {
-        if (cancelled) fn();
-        else unlisten = fn;
-      })
-      .catch(() => {});
-
-    return () => {
-      cancelled = true;
-      if (unlisten) {
-        unlisten();
-        unlisten = null;
-      }
-    };
-  }, [addToast]);
-
-  // Global keyboard shortcuts (IME-safe via e.code, active only when isActive)
-  useEffect(() => {
-    if (!isActive) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (pendingIncoming || interaction.editingText) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-
-      const ctrl = e.ctrlKey || e.metaKey;
-      if (ctrl && !e.altKey) {
-        if (e.code === 'KeyZ') {
-          e.preventDefault();
-          if (e.shiftKey) state.redo();
-          else state.undo();
-          return;
-        }
-        if (e.code === 'KeyY') {
-          e.preventDefault();
-          state.redo();
-          return;
-        }
-        if (e.code === 'KeyC' && doc) {
-          e.preventDefault();
-          handleCopyImage();
-          return;
-        }
-        if (e.code === 'KeyS' && doc) {
-          e.preventDefault();
-          handleSaveImage();
-          return;
-        }
-        if (e.code === 'KeyD' && e.shiftKey && isSdbAvailable) {
-          e.preventDefault();
-          sdbCapture.triggerCapture();
-          return;
-        }
-        if (e.code === 'KeyD' && !e.shiftKey && doc && state.selectedId) {
-          e.preventDefault();
-          const target = doc.annotations.find((a) => a.id === state.selectedId);
-          if (target) {
-            const cloned = translateAnnotation(
-              cloneAnnotation(target, generateUUID(), doc.nextStepNumber),
-              18,
-              18
-            );
-            state.addAnnotation(cloned);
-            state.setSelectedId(cloned.id);
-          }
-          return;
-        }
-        if (e.code === 'Digit0' && doc) {
-          e.preventDefault();
-          interaction.fitToViewport();
-          return;
-        }
-        return;
-      }
-
-      if (e.altKey) return;
-
-      if (e.key === 'Escape') {
-        if (isSdbPopoverOpen) setIsSdbPopoverOpen(false);
-        else if (isFrameOpen) setIsFrameOpen(false);
-        else if (state.selectedId) state.setSelectedId(null);
-        else state.setTool('select');
-        return;
-      }
-
-      if ((e.key === 'Delete' || e.key === 'Backspace') && state.selectedId) {
-        e.preventDefault();
-        state.deleteAnnotation(state.selectedId);
-        return;
-      }
-
-      if (!doc) return;
-      const mappedTool = TOOL_KEY_MAP[e.code];
-      if (mappedTool) {
-        e.preventDefault();
-        state.setTool(mappedTool);
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
+  useAnnotatorShortcuts({
     isActive,
-    pendingIncoming,
-    interaction,
-    state,
+    isPresentationOpen: presentationState.open,
+    isExportModalOpen,
+    hasPendingIncoming: Boolean(pendingIncoming),
+    isEditingText: Boolean(interaction.editingText),
     doc,
+    selectedId: state.selectedId,
     isFrameOpen,
     isSdbPopoverOpen,
     isSdbAvailable,
-    sdbCapture,
-    handleCopyImage,
-    handleSaveImage,
-  ]);
+    isDeckMode: deck.isDeckMode,
+    hasActiveSlide: Boolean(deck.activeSlideId),
+    canPresent,
+    onUndo: state.undo,
+    onRedo: state.redo,
+    onCopyImage: mediaIO.handleCopyImage,
+    onSaveImage: mediaIO.handleSaveImage,
+    onTriggerSdbCapture: sdbCapture.triggerCapture,
+    onAddAnnotation: state.addAnnotation,
+    onSetSelectedId: state.setSelectedId,
+    onDeleteAnnotation: state.deleteAnnotation,
+    onSetTool: state.setTool,
+    onFitToViewport: interaction.fitToViewport,
+    onCloseFramePopover: handleCloseFramePopover,
+    onCloseSdbPopover: handleCloseSdbPopover,
+    onStartPresentation: actions.handleStartPresentation,
+    onReplaceActiveSlideFromClipboard: handleReplaceActiveSlideShortcut,
+    onMoveActiveSlide: handleMoveActiveSlideShortcut,
+    onNavigateSlide: deck.navigateSlideByOffset,
+  });
 
   const layoutDimensionsLabel = useMemo(() => {
     if (!doc) return '';
@@ -630,22 +277,13 @@ const ScreenshotAnnotator: React.FC<ScreenshotAnnotatorProps> = ({
         ? { fillOpacity: selectedAnnotation.fillOpacity }
         : {}),
       ...(selectedAnnotation.type === 'arrow'
-        ? {
-            arrowCurved: selectedAnnotation.curved,
-            arrowHead: selectedAnnotation.arrowHead ?? 'end',
-          }
+        ? { arrowCurved: selectedAnnotation.curved, arrowHead: selectedAnnotation.arrowHead ?? 'end' }
         : {}),
       ...(selectedAnnotation.type === 'text'
-        ? {
-            textVariant: selectedAnnotation.variant,
-            fontSize: selectedAnnotation.fontSize,
-          }
+        ? { textVariant: selectedAnnotation.variant, fontSize: selectedAnnotation.fontSize }
         : {}),
       ...(selectedAnnotation.type === 'mosaic'
-        ? {
-            mosaicMode: selectedAnnotation.mode,
-            mosaicBlockSize: selectedAnnotation.blockSize,
-          }
+        ? { mosaicMode: selectedAnnotation.mode, mosaicBlockSize: selectedAnnotation.blockSize }
         : {}),
       ...(selectedAnnotation.type === 'spotlight'
         ? { spotlightShape: selectedAnnotation.shape }
@@ -659,7 +297,7 @@ const ScreenshotAnnotator: React.FC<ScreenshotAnnotatorProps> = ({
     <div
       className="flex flex-col h-full w-full bg-[#080d1a] text-slate-200 relative overflow-hidden"
       onDragOver={(e) => {
-        if (!isActive) return;
+        if (!isActive || presentationState.open) return;
         e.preventDefault();
         setIsDraggingFile(true);
       }}
@@ -667,21 +305,37 @@ const ScreenshotAnnotator: React.FC<ScreenshotAnnotatorProps> = ({
         if (e.currentTarget === e.target) setIsDraggingFile(false);
       }}
       onDrop={async (e) => {
-        if (!isActive) return;
+        if (!isActive || presentationState.open) return;
         e.preventDefault();
         setIsDraggingFile(false);
-        const file = e.dataTransfer.files?.[0];
-        if (file) await handleFileSelected(file);
+        if (e.dataTransfer.files?.length) {
+          await mediaIO.handleFilesSelected(e.dataTransfer.files);
+        }
       }}
     >
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
+        accept="image/*,.json,.snapdeck.json"
+        multiple
         className="hidden"
         onChange={(e) => {
+          const files = e.target.files;
+          const customTarget = pendingFileTargetRef.current ?? undefined;
+          pendingFileTargetRef.current = null;
+          if (files && files.length > 0) void mediaIO.handleFilesSelected(files, customTarget);
+          e.target.value = '';
+        }}
+      />
+
+      <input
+        ref={deckPackageInputRef}
+        type="file"
+        accept=".json,.snapdeck.json"
+        className="hidden"
+        onChange={async (e) => {
           const f = e.target.files?.[0];
-          if (f) handleFileSelected(f);
+          if (f) await actions.handleImportDeckPackageText(await f.text());
           e.target.value = '';
         }}
       />
@@ -695,6 +349,11 @@ const ScreenshotAnnotator: React.FC<ScreenshotAnnotatorProps> = ({
         isFrameOpen={isFrameOpen}
         isHistoryOpen={isHistoryOpen}
         historyCount={state.historyMeta.length}
+        isDeckMode={deck.isDeckMode}
+        isDeckPanelOpen={deck.isDeckPanelOpen}
+        slideCount={deck.slides.length}
+        deckCount={deck.deckList.length}
+        canPresent={canPresent}
         showSdbCapture={isSdbAvailable}
         isSdbPopoverOpen={isSdbPopoverOpen}
         isSdbCapturing={sdbCapture.isCapturing}
@@ -707,19 +366,23 @@ const ScreenshotAnnotator: React.FC<ScreenshotAnnotatorProps> = ({
           setIsSdbPopoverOpen(false);
           setIsFrameOpen((v) => !v);
         }}
+        onToggleSlides={handleToggleSlides}
+        onStartPresentation={handlePresentFromStart}
+        onOpenExportDeck={handleOpenExportModal}
         onToggleHistory={() => setIsHistoryOpen((v) => !v)}
         onTriggerSdbCapture={sdbCapture.triggerCapture}
         onToggleSdbPopover={() => {
           setIsFrameOpen(false);
           setIsSdbPopoverOpen((v) => !v);
         }}
-        onPasteClipboard={handlePasteFromClipboard}
-        onOpenFile={() => fileInputRef.current?.click()}
-        onCopyImage={handleCopyImage}
-        onSaveImage={handleSaveImage}
+        onPasteClipboard={handlePasteFromUi}
+        onOpenFile={handleOpenFilePicker}
+        onCopyImage={mediaIO.handleCopyImage}
+        onSaveImage={mediaIO.handleSaveImage}
         onClearCanvas={() => {
           setIsFrameOpen(false);
-          state.clearDocument();
+          if (deck.isDeckMode && deck.activeSlideId) void deck.deleteSlide(deck.activeSlideId);
+          else state.clearDocument();
         }}
         onOpenApps={onOpenApps}
       />
@@ -749,58 +412,160 @@ const ScreenshotAnnotator: React.FC<ScreenshotAnnotatorProps> = ({
       )}
 
       <div className="flex-1 flex min-h-0 relative overflow-hidden">
+        {deck.isDeckMode && deck.isDeckPanelOpen && deck.activeDeck && (
+          <SnapDeckPanel
+            deck={deck.activeDeck}
+            slides={deck.slides}
+            activeSlideId={deck.activeSlideId}
+            pasteMode={deck.pasteMode}
+            replaceKeepAnnotations={deck.replaceKeepAnnotations}
+            pendingReplaceSlideId={deck.pendingReplaceSlideId}
+            pendingCompareSlideId={deck.pendingCompareSlideId}
+            lastSavedAt={deck.lastSavedAt}
+            isBusy={deck.isBusy}
+            showSdbCapture={isSdbAvailable}
+            onRenameDeck={deck.renameDeck}
+            onSaveDeck={deck.saveDeckNow}
+            onOpenExportModal={handleOpenExportModal}
+            onNewDeck={deck.createEmptyDeck}
+            onCloseDeck={deck.closeDeckMode}
+            onChangePasteMode={deck.setPasteMode}
+            onToggleKeepAnnotations={deck.setReplaceKeepAnnotations}
+            onStartPresentation={actions.handleStartPresentation}
+            onSelectSlide={deck.selectSlide}
+            onReorderSlides={deck.reorderSlides}
+            onRenameSlide={deck.renameSlide}
+            onReplaceFromClipboard={actions.handleReplaceSlideFromClipboard}
+            onStartReplaceWithFile={actions.handleStartReplaceWithFile}
+            onStartReplaceWithSdb={actions.handleStartReplaceWithSdb}
+            onCancelPendingTarget={handleCancelPendingTarget}
+            onCompareFromClipboard={actions.handleCompareSlideFromClipboard}
+            onCompareWithPrevious={deck.compareWithPreviousSlide}
+            onStartCompareWithFile={actions.handleStartCompareWithFile}
+            onDuplicateSlide={deck.duplicateSlide}
+            onDeleteSlide={deck.deleteSlide}
+            onPasteSlide={handlePasteFromUi}
+            onAddFiles={handleOpenFilePicker}
+          />
+        )}
+
         {doc ? (
-          <>
-            <AnnotatorToolRail activeTool={effectiveTool} onSelectTool={state.setTool} />
-            <AnnotatorCanvasStage
-              containerRef={interaction.containerRef}
-              canvasRef={interaction.canvasRef}
-              tool={effectiveTool}
-              isSpaceHeld={interaction.isSpaceHeld}
-              isDuplicateCursor={interaction.isDuplicateCursor}
-              editingText={interaction.editingText}
-              textColor={state.style.color}
-              textFontSize={state.style.fontSize}
-              imagePointToClientOffset={interaction.imagePointToClientOffset}
-              onCommitText={interaction.commitInlineText}
-              onCancelText={() => interaction.setEditingText(null)}
-              onPointerDown={interaction.handlePointerDown}
-              onPointerMove={interaction.handlePointerMove}
-              onPointerUp={interaction.handlePointerUp}
-              onDoubleClick={interaction.handleDoubleClick}
-            />
-          </>
+          <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+            {doc.compare && (
+              <SnapCompareControlBar
+                compare={doc.compare}
+                isPreviewSplit={isComparePreview}
+                onTogglePreviewSplit={() => setIsComparePreview((v) => !v)}
+                onUpdateCompare={(next) => state.updateCompareConfig(next)}
+                onSwapImages={deck.swapCompareImages}
+                onReplaceBeforeFromClipboard={() => {
+                  if (deck.activeSlideId) {
+                    actions.handleCompareSlideFromClipboard(deck.activeSlideId);
+                  } else {
+                    void mediaIO.handlePasteFromClipboard(async (img) => {
+                      state.updateCompareConfig({
+                        ...doc.compare!,
+                        beforeDataUrl: img.dataUrl,
+                        beforeWidth: img.width,
+                        beforeHeight: img.height,
+                      });
+                    });
+                  }
+                }}
+                onRemoveCompare={() => state.updateCompareConfig(undefined)}
+              />
+            )}
+
+            <div className="flex-1 flex min-h-0 relative overflow-hidden">
+              <AnnotatorToolRail activeTool={effectiveTool} onSelectTool={state.setTool} />
+              <div className="flex-1 flex min-w-0 min-h-0 relative overflow-hidden">
+                <AnnotatorCanvasStage
+                  containerRef={interaction.containerRef}
+                  canvasRef={interaction.canvasRef}
+                  tool={effectiveTool}
+                  isSpaceHeld={interaction.isSpaceHeld}
+                  isDuplicateCursor={interaction.isDuplicateCursor}
+                  editingText={interaction.editingText}
+                  textColor={state.style.color}
+                  textFontSize={state.style.fontSize}
+                  imagePointToClientOffset={interaction.imagePointToClientOffset}
+                  onCommitText={interaction.commitInlineText}
+                  onCancelText={() => interaction.setEditingText(null)}
+                  onPointerDown={interaction.handlePointerDown}
+                  onPointerMove={interaction.handlePointerMove}
+                  onPointerUp={interaction.handlePointerUp}
+                  onDoubleClick={interaction.handleDoubleClick}
+                />
+                {isComparePreview && doc.compare && (
+                  <div className="absolute inset-0 z-20 bg-[#080d1a] flex items-center justify-center p-6">
+                    <canvas
+                      ref={mediaRefs.comparePreviewCanvasRef}
+                      className="max-w-full max-h-full object-contain border border-slate-800 rounded"
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
         ) : (
           <AnnotatorEmptyState
             recentHistory={state.historyMeta}
+            recentDecks={deck.deckList}
+            isDeckMode={deck.isDeckMode}
             isDragging={isDraggingFile}
             showSdbCapture={isSdbAvailable}
             isSdbCapturing={sdbCapture.isCapturing}
             sdbCountdownSec={sdbCapture.countdownSec}
             onCaptureSdb={sdbCapture.triggerCapture}
-            onPasteClipboard={handlePasteFromClipboard}
-            onOpenFile={() => fileInputRef.current?.click()}
-            onLoadSample={handleLoadSample}
+            onPasteClipboard={() => void mediaIO.handlePasteFromClipboard()}
+            onOpenFile={() => {
+              pendingFileTargetRef.current = null;
+              fileInputRef.current?.click();
+            }}
+            onLoadSample={actions.handleLoadSample}
+            onNewDeck={() => void deck.createEmptyDeck()}
+            onImportDeckFile={() => deckPackageInputRef.current?.click()}
             onRestoreHistory={async (id) => {
+              if (deck.isDeckMode) await deck.closeDeckMode();
               const ok = await state.restoreHistoryItem(id);
               if (ok) addToast('Restored capture with vector layers', 'success');
             }}
+            onOpenDeck={(deckId) => void deck.openDeck(deckId, 0)}
+            onPresentDeck={(deckId) => void actions.handleOpenAndPresentDeck(deckId)}
           />
         )}
 
         <AnnotatorHistoryDrawer
           isOpen={isHistoryOpen}
+          activeTab={drawerTab}
+          onChangeTab={setDrawerTab}
           items={state.historyMeta}
-          activeId={state.docId}
+          activeId={deck.isDeckMode ? null : state.docId}
+          decks={deck.deckList}
+          activeDeckId={deck.activeDeck?.id ?? null}
           onRestore={async (id) => {
+            if (deck.isDeckMode) await deck.closeDeckMode();
             const ok = await state.restoreHistoryItem(id);
             if (ok) addToast('Restored capture from history', 'success');
           }}
+          onAddHistoryToDeck={(id, title) => void deck.addHistoryItemToDeck(id, title)}
           onDelete={state.deleteHistoryItem}
           onClearAll={async () => {
             await state.clearHistory();
             addToast('History cleared', 'info');
           }}
+          onOpenDeck={(deckId) => {
+            void deck.openDeck(deckId, 0);
+            setIsHistoryOpen(false);
+          }}
+          onPresentDeck={(deckId) => void actions.handleOpenAndPresentDeck(deckId)}
+          onNewDeck={() => {
+            void deck.createEmptyDeck();
+            setIsHistoryOpen(false);
+          }}
+          onImportDeckFile={() => deckPackageInputRef.current?.click()}
+          onDuplicateDeck={(deckId) => void deck.duplicateSavedDeck(deckId)}
+          onDeleteDeck={(deckId) => void deck.deleteSavedDeck(deckId)}
           onClose={() => setIsHistoryOpen(false)}
         />
       </div>
@@ -832,14 +597,39 @@ const ScreenshotAnnotator: React.FC<ScreenshotAnnotatorProps> = ({
 
       <AnnotatorStitchModal
         pendingImage={pendingIncoming}
-        onChoose={handleStitchChoice}
+        onChoose={actions.handleStitchChoice}
         onCancel={() => setPendingIncoming(null)}
       />
+
+      <SnapDeckExportModal
+        isOpen={isExportModalOpen}
+        deck={deck.activeDeck}
+        slides={deck.slides}
+        onFlushBeforeExport={deck.flushActiveSlide}
+        onClose={() => setIsExportModalOpen(false)}
+        addToast={addToast}
+      />
+
+      {presentationState.open && (
+        <SnapPresentationViewer
+          deckTitle={deck.activeDeck?.title || state.docTitle || 'Snap Studio'}
+          slides={deck.isDeckMode ? deck.slides : []}
+          initialIndex={presentationState.startIndex}
+          singleDoc={deck.isDeckMode ? null : doc}
+          onClose={() => setPresentationState({ open: false, startIndex: 0 })}
+          onJumpToEditSlide={(slideId) => void deck.selectSlide(slideId)}
+        />
+      )}
 
       {isDraggingFile && (
         <div className="absolute inset-0 z-50 bg-[#050814]/80 border-2 border-dashed border-rose-400 flex items-center justify-center pointer-events-none">
           <div className="px-6 py-4 rounded-2xl bg-[#0f172a] border border-rose-400/50 text-sm font-bold text-rose-200">
-            Drop image to {doc ? 'stitch or replace' : 'annotate'}
+            Drop images to{' '}
+            {deck.isDeckMode
+              ? 'append to slide deck'
+              : doc
+                ? 'stitch, deck, or replace'
+                : 'annotate or create deck'}
           </div>
         </div>
       )}
